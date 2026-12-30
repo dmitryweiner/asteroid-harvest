@@ -1,6 +1,8 @@
 //! Все числа баланса. Физика проверена расчётом (см. план и тесты), менять её – только с новым расчётом.
 
+use crate::goods::Good;
 use crate::rocks::RockKind;
+use crate::units::Mass;
 
 // --- Место действия ---
 
@@ -34,3 +36,81 @@ pub const ICY_WATER_TONS: (i64, i64) = (800, 3000);
 pub const HOME_DISTANCE: (i64, i64) = (950_000_000, 1_050_000_000);
 /// Расстояние от дома до ближайшего железо-никелевого астероида, м (от и до).
 pub const FIRST_METAL_DISTANCE: (i64, i64) = (350_000_000, 650_000_000);
+
+// --- Полёт ---
+
+/// Крейсерская скорость, м/с.
+pub const CRUISE_SPEED: i64 = 1000;
+/// Разгон и торможение, мм/с².
+pub const THRUST_MM_S2: i64 = 300;
+/// Горючее на перелёт в тысячных от массы, с которой корабль прилетит. Формула Циолковского: разгон и торможение
+/// дают 2 км/с, скорость истечения 3,7 км/с.
+pub const BURN_PER_MILLE: i64 = 717;
+/// Метан в горючем – одна часть из пяти по массе, остальное кислород.
+pub const PROPELLANT_PARTS: i64 = 5;
+
+// --- Корабли ---
+
+pub const HARVESTER_DRY: Mass = Mass::tons(8);
+pub const HARVESTER_HOLD: Mass = Mass::tons(20);
+pub const HARVESTER_TANK: Mass = Mass::tons(50);
+pub const MODULE_DRY: Mass = Mass::tons(20);
+/// С таким остатком горючего новый комбайн прилетает к хозяину.
+pub const NEW_HARVESTER_PROPELLANT: Mass = Mass::tons(10);
+
+// Мощность, Вт. Солнце здесь даёт 177 Вт/м², панели превращают в ток четверть.
+pub const HARVESTER_PANELS: i64 = 11_000; // 250 м²
+pub const HARVESTER_IDLE: i64 = 2_000;
+pub const DRILL_POWER: i64 = 6_000;
+pub const MODULE_PANELS: i64 = 220_000; // 5000 м²
+pub const MODULE_LIVING: i64 = 5_000;
+// Батареи, Дж.
+pub const KWH: i64 = 3_600_000;
+pub const HARVESTER_BATTERY: i64 = 500 * KWH;
+pub const MODULE_BATTERY: i64 = 1000 * KWH;
+
+/// Сколько бур добывает за сутки.
+pub const fn drill_per_day(good: Good) -> Mass {
+    match good {
+        Good::Iron => Mass::tons(4),
+        Good::Nickel => Mass::kg(400),
+        Good::Hydrocarbons => Mass::kg(1500),
+        Good::Water => Mass::tons(4),
+        Good::Methane | Good::Oxygen => Mass::ZERO,
+    }
+}
+
+// --- Церера ---
+
+/// Цены в сотых долях кредита за килограмм. `buy` – почём Церера продаёт старателю, если продаёт вообще.
+pub struct Price {
+    pub sell: i64,
+    pub buy: Option<i64>,
+}
+
+pub const fn price(good: Good) -> Price {
+    match good {
+        Good::Nickel => Price { sell: 1200, buy: None },
+        Good::Methane => Price { sell: 500, buy: Some(700) },
+        Good::Hydrocarbons => Price { sell: 350, buy: None },
+        Good::Iron => Price { sell: 250, buy: None },
+        Good::Oxygen => Price { sell: 10, buy: Some(30) },
+        Good::Water => Price { sell: 5, buy: None },
+    }
+}
+
+pub const PART_PRICE: i64 = 6_000;
+pub const HARVESTER_PRICE: i64 = 150_000;
+/// Столько нужно накопить на пенсию.
+pub const PENSION: i64 = 2_000_000;
+pub const PART_MASS: Mass = Mass::kg(50);
+
+// --- Что есть у старателя в начале ---
+
+pub const FIRST_MONEY: i64 = 15_000;
+/// Горючее на складе модуля: метан и кислород к нему. На несколько рейсов комбайна.
+pub const FIRST_PROPELLANT: Mass = Mass::tons(40);
+/// Кислород для дыхания сверх горючего, суток.
+pub const FIRST_BREATH_DAYS: i64 = 60;
+/// Старатель вдыхает за сутки.
+pub const BREATH_PER_DAY: Mass = Mass::grams(840);

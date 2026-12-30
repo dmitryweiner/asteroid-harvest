@@ -3,9 +3,13 @@
 use serde::{Deserialize, Serialize};
 
 use crate::balance::*;
+use crate::ceres::Warehouse;
 use crate::dice::Dice;
+use crate::goods::Good;
+use crate::news::Event;
 use crate::rocks::{Rock, RockId, RockKind};
-use crate::units::{HOUR, Point, Time};
+use crate::ships::{Place, Ship, ShipId, ShipKind};
+use crate::units::{HOUR, Mass, Point, Time};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProspectorId(pub u32);
@@ -13,6 +17,12 @@ pub struct ProspectorId(pub u32);
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Prospector {
     pub id: ProspectorId,
+    /// Деньги в кредитах.
+    pub money: i64,
+    /// Транспортный модуль, в котором старатель живёт.
+    pub module: ShipId,
+    /// Оплаченные заказы, которые ждут на Церере.
+    pub warehouse: Warehouse,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -21,12 +31,22 @@ pub struct World {
     pub(crate) dice: Dice,
     pub(crate) rocks: Vec<Rock>,
     pub(crate) prospectors: Vec<Prospector>,
+    pub(crate) ships: Vec<Ship>,
+    /// Новости, которые игра ещё не забрала.
+    pub(crate) events: Vec<Event>,
 }
 
 impl World {
     /// Новый мир с одним старателем.
     pub fn new(seed: u64) -> World {
-        let mut world = World { time: 0, dice: Dice::new(seed), rocks: Vec::new(), prospectors: Vec::new() };
+        let mut world = World {
+            time: 0,
+            dice: Dice::new(seed),
+            rocks: Vec::new(),
+            prospectors: Vec::new(),
+            ships: Vec::new(),
+            events: Vec::new(),
+        };
         world.settle();
         while world.rocks.len() < ROCK_COUNT {
             let id = world.new_rock_id();
@@ -46,13 +66,17 @@ impl World {
         if self.time % HOUR == 0 {
             self.replace_gone_rocks();
         }
+        for index in 0..self.ships.len() {
+            self.run_power(index);
+            self.run_ship(index);
+        }
     }
 
     /// Новый старатель на богатом углистом астероиде, рядом с которым есть железо-никелевый.
     fn settle(&mut self) {
         let id = ProspectorId(self.prospectors.len() as u32);
         let home = self.random_point_around(Point::CERES, HOME_DISTANCE);
-        self.add_rock(RockKind::RichCarbon, home);
+        let home_rock = self.add_rock(RockKind::RichCarbon, home);
         let metal = loop {
             let place = self.random_point_around(home, FIRST_METAL_DISTANCE);
             if place.distance(Point::CERES) > CLEAR_OF_CERES {
@@ -60,7 +84,21 @@ impl World {
             }
         };
         self.add_rock(RockKind::Metal, metal);
-        self.prospectors.push(Prospector { id });
+        let place = Place::Rock(home_rock);
+        let module = self.add_ship(id, ShipKind::Module, String::new(), place);
+        let stock = &mut self.ships[module].hold;
+        stock[Good::Methane] = FIRST_PROPELLANT.part(1, PROPELLANT_PARTS);
+        stock[Good::Oxygen] = FIRST_PROPELLANT - stock[Good::Methane]
+            + Mass::micrograms(BREATH_PER_DAY.as_micrograms() * FIRST_BREATH_DAYS);
+        self.prospectors.push(Prospector {
+            id,
+            money: FIRST_MONEY,
+            module: self.ships[module].id,
+            warehouse: Warehouse::default(),
+        });
+        // Первый комбайн зовут именно так. Если из букв сложилось слово, то это случайность.
+        let name = if id.0 == 0 { "YOLO812".to_string() } else { self.new_name() };
+        self.add_ship(id, ShipKind::Harvester, name, place);
     }
 
     fn add_rock(&mut self, kind: RockKind, place: Point) -> RockId {
@@ -99,7 +137,11 @@ impl World {
     fn replace_gone_rocks(&mut self) {
         for index in 0..self.rocks.len() {
             let place = self.rocks[index].position(self.time);
-            if place.distance(Point::CERES) > REGION_RADIUS {
+            let occupied = Place::Rock(self.rocks[index].id);
+            // Камень, у которого стоит корабль, остаётся в игре и за краем области.
+            if place.distance(Point::CERES) > REGION_RADIUS
+                && self.ships.iter().all(|ship| ship.bound() != occupied)
+            {
                 let id = self.new_rock_id();
                 self.rocks[index] = Rock::entering(id, self.time, &mut self.dice);
             }
@@ -163,6 +205,9 @@ mod tests {
         assert_eq!(world.rocks.len(), ROCK_COUNT);
         for rock in &world.rocks {
             let place = rock.position(world.time);
+            if world.ships.iter().any(|ship| ship.bound() == Place::Rock(rock.id)) {
+                continue;
+            }
             assert!(place.distance(Point::CERES) < REGION_RADIUS + 1_000_000);
         }
         assert_ne!(

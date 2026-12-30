@@ -23,6 +23,10 @@ impl Mass {
         Mass(value)
     }
 
+    pub const fn as_micrograms(self) -> i64 {
+        self.0
+    }
+
     pub const fn grams(value: i64) -> Mass {
         Mass(value * 1_000_000)
     }
@@ -42,6 +46,10 @@ impl Mass {
 
     pub const fn is_zero(self) -> bool {
         self.0 == 0
+    }
+
+    pub fn or_zero(self) -> Mass {
+        self.max(Mass::ZERO)
     }
 
     /// Доля массы `num / den`.
