@@ -145,3 +145,35 @@ fn silent_ship_cannot_be_estimated() {
     world.break_node(YOLO, Node::Transmitter);
     assert!(world.estimate(ME, ship, &home).is_none());
 }
+
+#[test]
+fn radar_sees_what_is_really_near() {
+    let mut world = world();
+    let kinds = |world: &World| world.view(ME).radar.iter().map(|echo| echo.what).collect::<Vec<_>>();
+    let (home, yolo) = (EchoKind::Rock(home_rock(&world)), EchoKind::Ship(world.ships[YOLO].id));
+    assert_eq!(kinds(&world), [home, yolo], "до остальных камней сотни тысяч километров");
+
+    order(&mut world, YOLO, Order::Fly { to: Destination::Ceres }, false);
+    for _ in 0..HOUR {
+        world.tick();
+    }
+    // Передатчик молчит, но радару это всё равно.
+    world.break_node(YOLO, Node::Transmitter);
+    assert_eq!(kinds(&world), [home, yolo]);
+    run_days(&mut world, 1);
+    assert_eq!(kinds(&world), [home]);
+}
+
+#[test]
+fn neighbour_shows_up_on_the_radar_shortly_before_arrival() {
+    let mut world = world();
+    world.ships[MODULE].hold[Good::Oxygen] = BREATH_PER_DAY.part(20, 1);
+    world.execute(ME, Command::CallForHelp).unwrap();
+    let coming = |world: &World| world.view(ME).radar.iter().any(|echo| echo.what == EchoKind::Neighbour);
+    run_days(&mut world, 6);
+    assert!(!coming(&world));
+    for _ in 0..DAY - HOUR {
+        world.tick();
+    }
+    assert!(coming(&world));
+}

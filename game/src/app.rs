@@ -8,6 +8,8 @@ use world::Command;
 use crate::game::Game;
 use crate::journal::refusal;
 use crate::menu::{self, Choice, Page};
+use crate::radar::RadarEye;
+use crate::sky::SkyEye;
 use crate::windows::{MapEye, Window};
 
 /// Столько держится подсказка внизу экрана.
@@ -24,6 +26,11 @@ pub struct App {
     /// Активное окно раскрыто на весь пульт.
     pub expanded: bool,
     pub eye: MapEye,
+    pub sky: SkyEye,
+    /// Радар открывается поверх всех окон.
+    pub radar: RadarEye,
+    /// Настоящее время без пауз: по нему движется луч радара.
+    pub clock: Duration,
     toast: Option<(String, Duration)>,
     /// Старатель погиб.
     pub over: bool,
@@ -46,6 +53,9 @@ impl App {
             window: Window::default(),
             expanded: false,
             eye: MapEye::default(),
+            sky: SkyEye::default(),
+            radar: RadarEye::default(),
+            clock: Duration::ZERO,
             toast: None,
             over: false,
         }
@@ -77,6 +87,9 @@ impl App {
                 self.toast = None;
             }
         }
+        if !self.game.paused {
+            self.clock += real;
+        }
         self.over = !self.game.advance(real);
     }
 
@@ -102,14 +115,31 @@ impl App {
             KeyCode::Char('s') => self.open(Page::Ships),
             KeyCode::Char('m') => self.open(Page::Module),
             KeyCode::Char('c') => self.open(Page::Ceres),
-            KeyCode::Char('t') => self.open(Page::Telescope),
+            KeyCode::Char('t') => {
+                self.open(Page::Telescope);
+                // То, что в прицеле, открывается сразу, а Esc ведёт к полному списку.
+                if self.window == Window::Telescope
+                    && !self.radar.open
+                    && let Some(rock) = self.sky.aimed(&self.game.view()).and_then(|thing| thing.rock)
+                {
+                    self.open(Page::LookAt(rock));
+                }
+            }
             KeyCode::Char('?') | KeyCode::F(1) => self.open(Page::Help),
+            KeyCode::Char('q') => return Wish::Quit,
+            KeyCode::Char('r') => self.radar.open = !self.radar.open,
+            _ if self.radar.open => match key {
+                KeyCode::Char('+' | '=') => self.radar.closer(),
+                KeyCode::Char('-') => self.radar.farther(),
+                KeyCode::Esc | KeyCode::Enter | KeyCode::Tab => self.radar.open = false,
+                _ => {}
+            },
             KeyCode::Tab => self.window = self.window.next(),
             KeyCode::BackTab => self.window = self.window.previous(),
             KeyCode::Enter => self.expanded = !self.expanded,
             KeyCode::Esc => self.expanded = false,
-            KeyCode::Char('q') => return Wish::Quit,
-            // Масштаб есть только у карты, поэтому выбирать её для этого незачем.
+            _ if self.window == Window::Telescope && self.press_in_telescope(key) => {}
+            // Из других окон масштаб меняется у карты, выбирать её для этого незачем.
             KeyCode::Char('+' | '=') => self.eye.closer(),
             KeyCode::Char('-') => self.eye.farther(),
             _ if self.window == Window::Map => self.press_in_map(key),
@@ -117,6 +147,31 @@ impl App {
             _ => {}
         }
         Wish::Continue
+    }
+
+    /// Возвращает `false`, если клавиша не для телескопа.
+    fn press_in_telescope(&mut self, key: KeyCode) -> bool {
+        let (right, up) = match key {
+            KeyCode::Left => (-1, 0),
+            KeyCode::Right => (1, 0),
+            KeyCode::Up => (0, 1),
+            KeyCode::Down => (0, -1),
+            KeyCode::Char('+' | '=') => {
+                self.sky.closer(&self.game.view());
+                return true;
+            }
+            KeyCode::Char('-') => {
+                self.sky.farther();
+                return true;
+            }
+            KeyCode::Home | KeyCode::Char('0') => {
+                self.sky.reset();
+                return true;
+            }
+            _ => return false,
+        };
+        self.sky.shift(&self.game.view(), right, up);
+        true
     }
 
     fn press_in_map(&mut self, key: KeyCode) {
@@ -238,6 +293,7 @@ fn latin(letter: char) -> char {
         'с' => 'c',
         'е' => 't',
         'й' => 'q',
+        'к' => 'r',
         // Клавиша «?» без Shift, в обеих раскладках.
         '/' | '.' => '?',
         other => other,
@@ -386,6 +442,39 @@ mod tests {
         assert_eq!(app.eye.center(home), home);
         app.press(KeyCode::BackTab);
         assert_eq!(app.window, Window::Journal);
+    }
+
+    #[test]
+    fn aimed_rock_opens_at_once() {
+        let mut app = app();
+        app.window = Window::Telescope;
+        // Обводим небо, пока в прицел не попадёт астероид.
+        for step in 0..200 {
+            app.press(if step % 41 == 0 { KeyCode::Up } else { KeyCode::Right });
+            if app.sky.aimed(&app.game.view()).is_some_and(|thing| thing.rock.is_some()) {
+                break;
+            }
+        }
+        let rock = app.sky.aimed(&app.game.view()).unwrap().rock.expect("в прицеле астероид");
+        type_keys(&mut app, "t");
+        assert_eq!(app.menus.last().unwrap().0, Page::LookAt(rock));
+        pick(&mut app, "Уточнить место");
+        assert_eq!(app.game.view().base.telescope.unwrap().look, Look::Visible(rock));
+    }
+
+    #[test]
+    fn plus_and_minus_belong_to_the_open_window() {
+        let mut app = app();
+        let (map, sky, radar) = (app.eye.radius(), app.sky.field(), app.radar.range());
+        type_keys(&mut app, "+");
+        assert!(app.eye.radius() < map && app.sky.field() == sky);
+        app.window = Window::Telescope;
+        type_keys(&mut app, "+");
+        assert!(app.sky.field() < sky);
+        type_keys(&mut app, "r-");
+        assert!(app.radar.open && app.radar.range() > radar);
+        type_keys(&mut app, "<");
+        assert!(!app.radar.open);
     }
 
     #[test]

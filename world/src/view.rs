@@ -1,5 +1,6 @@
 //! Что видит старатель. Экран читает только это: сам мир ему не показывают.
 
+use crate::balance::{CRUISE_SPEED, RADAR_RANGE};
 use crate::base::{Base, breath_days};
 use crate::ceres::Warehouse;
 use crate::charts::Chart;
@@ -27,6 +28,23 @@ pub struct View {
     pub rocks: Vec<RockView>,
     /// Первым идёт модуль.
     pub ships: Vec<ShipView>,
+    /// Всё, что сейчас видит радар модуля, ближние первыми.
+    pub radar: Vec<Echo>,
+}
+
+/// Отметка на радаре. Радар видит то, что есть на самом деле, и молчащие корабли тоже.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Echo {
+    pub what: EchoKind,
+    pub place: Point,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EchoKind {
+    Rock(RockId),
+    Ship(ShipId),
+    /// Сосед, который летит на сигнал бедствия.
+    Neighbour,
 }
 
 #[derive(Clone, Debug)]
@@ -115,6 +133,34 @@ impl World {
             base: home.base.clone().expect("у модуля есть хозяйство"),
             rocks: rocks.collect(),
             ships,
+            radar: self.radar(owner),
         }
+    }
+
+    fn radar(&self, owner: ProspectorId) -> Vec<Echo> {
+        let home = self.module_index(owner);
+        if !self.ships[home].has_power() {
+            return Vec::new();
+        }
+        let here = self.ship_position(home);
+        let rocks = self.rocks.iter().map(|rock| (EchoKind::Rock(rock.id), rock.position(self.time)));
+        let ships = (0..self.ships.len())
+            .filter(|index| *index != home)
+            .map(|index| (EchoKind::Ship(self.ships[index].id), self.ship_position(index)));
+        // Сосед летит со стороны Цереры с обычной скоростью.
+        let neighbour = self.prospectors[owner.0 as usize].help_at.map(|arrive| {
+            let away = (arrive - self.time).max(0) * CRUISE_SPEED;
+            let whole = here.distance(Point::CERES).max(1);
+            let along = |a: i64| a - (a as i128 * away as i128 / whole as i128) as i64;
+            (EchoKind::Neighbour, Point::new(along(here.x), along(here.y)))
+        });
+        let mut echoes: Vec<Echo> = rocks
+            .chain(ships)
+            .chain(neighbour)
+            .filter(|(_, place)| place.distance(here) <= RADAR_RANGE)
+            .map(|(what, place)| Echo { what, place })
+            .collect();
+        echoes.sort_by_key(|echo| echo.place.distance(here));
+        echoes
     }
 }

@@ -5,8 +5,10 @@ mod format;
 mod game;
 mod journal;
 mod menu;
+mod radar;
 mod save;
 mod screen;
+mod sky;
 mod windows;
 
 use std::io;

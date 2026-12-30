@@ -182,3 +182,8 @@ pub const SOS_BREATH_DAYS: i64 = 60;
 pub const SOS_HOME_PROPELLANT: Mass = Mass::tons(10);
 /// Какую часть выручки Церера удерживает в счёт долга: одну `n`-ю.
 pub const DEBT_SHARE: i64 = 2;
+
+// --- Радар ---
+
+/// Противометеоритный радар видит недалеко, м.
+pub const RADAR_RANGE: i64 = 20_000_000;

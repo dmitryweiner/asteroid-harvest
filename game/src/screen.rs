@@ -7,13 +7,15 @@ use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Widget, Wrap};
 use world::balance::PENSION;
-use world::{Location, Look, Place, Point, RockKind, ShipKind, ShipView, View};
+use world::{Location, Look, Place, Point, ShipKind, ShipView, View};
 
 use crate::app::App;
 use crate::format::*;
 use crate::game::SPEEDS;
 use crate::journal::{Entry, Tone};
 use crate::menu;
+use crate::radar;
+use crate::sky;
 use crate::windows::Window;
 
 /// Наименьший терминал, в котором помещаются все панели.
@@ -37,7 +39,14 @@ pub fn draw(frame: &mut Frame, app: &App) {
         return draw_end(frame, area, view);
     }
     let [top, bottom] = Layout::vertical([Constraint::Fill(1), Constraint::Length(4)]).areas(area);
-    if app.expanded {
+    if app.radar.open {
+        let block = panel(format!("Радар, до {}", distance(app.radar.range())))
+            .border_type(BorderType::Double)
+            .border_style(Style::new().fg(Color::White));
+        let inner = block.inner(top);
+        frame.render_widget(block, top);
+        radar::draw(frame, inner, &app.radar, view, app.clock);
+    } else if app.expanded {
         draw_window(frame, top, app, view, app.window);
     } else {
         // Сначала строки, потом столбцы: так рамки соседних окон всегда на одной линии.
@@ -60,7 +69,7 @@ fn draw_window(frame: &mut Frame, area: Rect, app: &App, view: &View, window: Wi
         Window::Journal => "Журнал".into(),
         Window::Map => format!("Карта, ±{}", distance(app.eye.radius())),
         Window::Ships => "Корабли".into(),
-        Window::Telescope => "Телескоп".to_string(),
+        Window::Telescope => format!("Телескоп, поле {}°", app.sky.field()),
     };
     let mut block = panel(title.clone());
     if window == app.window {
@@ -74,7 +83,7 @@ fn draw_window(frame: &mut Frame, area: Rect, app: &App, view: &View, window: Wi
         Window::Map => draw_map(frame, inner, app, view),
         Window::Ships if app.expanded => draw_fleet(frame, inner, view),
         Window::Ships => draw_ships(frame, inner, view),
-        Window::Telescope => draw_telescope(frame, inner, view, app.expanded),
+        Window::Telescope => draw_telescope(frame, inner, app, view),
     }
 }
 
@@ -208,14 +217,7 @@ fn draw_map(frame: &mut Frame, inner: Rect, app: &App, view: &View) {
         }
     }
     for rock in &view.rocks {
-        let color = match rock.chart.kind {
-            Some(RockKind::Metal) => Color::Yellow,
-            Some(RockKind::RichCarbon) => Color::Green,
-            Some(RockKind::Icy) => Color::Cyan,
-            None => Color::Gray,
-            Some(_) => Color::DarkGray,
-        };
-        chart.put(buffer, rock.place, menu::symbol(rock), color);
+        chart.put(buffer, rock.place, menu::symbol(rock), menu::rock_color(rock));
     }
     chart.put(buffer, Point::CERES, 'C', Color::LightMagenta);
     for ship in view.ships.iter().rev() {
@@ -285,72 +287,44 @@ fn draw_fleet(frame: &mut Frame, inner: Rect, view: &View) {
 
 // --- Телескоп ---
 
-fn draw_telescope(frame: &mut Frame, inner: Rect, view: &View, expanded: bool) {
-    let width = if expanded { 38 } else { 22 };
-    let [sky, data] = Layout::horizontal([Constraint::Fill(1), Constraint::Length(width)]).areas(inner);
-    draw_sky(frame.buffer_mut(), sky, view);
-    let mut lines = match &view.base.telescope {
-        None => vec![Line::from("Свободен"), Line::from("T – навести".fg(Color::DarkGray))],
-        Some(watch) => {
-            let band = match watch.look {
-                Look::Visible(_) | Look::Survey => "видимый",
-                Look::Spectrum(_) => "спектр",
-                Look::Thermal(_) => "тепловой",
-            };
-            vec![
-                Line::from(format!("Диапазон: {band}")),
-                Line::from(format!("Цель: {}", menu::look(view, watch.look))),
-                Line::from(format!("Ещё: {}", duration(watch.left))),
-            ]
-        }
-    };
-    if expanded
-        && let Some(Look::Visible(id) | Look::Spectrum(id)) = view.base.telescope.as_ref().map(|it| it.look)
-        && let Some(one) = view.rock(id)
-    {
-        lines.push(Line::default());
-        lines.extend(menu::rock_details(view, one).into_iter().map(Line::from));
-    }
-    frame.render_widget(Paragraph::new(lines).fg(Color::Gray).wrap(Wrap { trim: true }), data);
-}
+fn draw_telescope(frame: &mut Frame, inner: Rect, app: &App, view: &View) {
+    let width = if app.expanded { 32 } else { 22 };
+    let [sky, data] =
+        Layout::horizontal([Constraint::Fill(1), Constraint::Length(width)]).spacing(1).areas(inner);
+    // На мелком увеличении подписи сливаются.
+    let names = app.expanded && app.sky.field() <= 180.0;
+    sky::draw(frame.buffer_mut(), sky, &app.sky, view, names);
 
-/// Звёзды. Небо медленно поворачивается, за сутки на одну клетку.
-fn draw_sky(buffer: &mut Buffer, area: Rect, view: &View) {
-    let turn = view.time / world::DAY;
-    for y in 0..area.height {
-        for x in 0..area.width {
-            let star = scramble((x as i64 + turn) as u64, y as u64);
-            let (symbol, color) = match star % 100 {
-                0 | 1 => ('*', Color::Gray),
-                2..=6 => ('.', Color::DarkGray),
-                7 => ('\'', Color::DarkGray),
-                _ => continue,
-            };
-            if let Some(cell) = buffer.cell_mut((area.x + x, area.y + y)) {
-                cell.set_char(symbol).set_fg(color);
+    let mut lines = Vec::new();
+    if let Some(watch) = &view.base.telescope {
+        let band = match watch.look {
+            Look::Visible(_) | Look::Survey => "видимый",
+            Look::Spectrum(_) => "спектр",
+            Look::Thermal(_) => "тепловой",
+        };
+        lines.push(Line::from(format!("Диапазон: {band}")));
+        lines.push(Line::from(format!("Цель: {}", menu::look(view, watch.look))));
+        lines.push(Line::from(format!("Ещё: {}", duration(watch.left))));
+        if app.expanded {
+            lines.push(Line::default());
+        }
+    }
+    match app.sky.aimed(view) {
+        None => lines.push(Line::from("В прицеле пусто")),
+        Some(thing) => {
+            let away = thing.distance.map_or(String::new(), |away| format!(", {}", distance(away)));
+            lines.push(Line::from(vec![thing.name.fg(Color::White), away.into()]));
+            if let Some(one) = thing.rock.and_then(|id| view.rock(id)) {
+                lines.push(Line::from(rock_kind(one.chart.kind)));
+                lines.push(Line::from(format!("видели {}", menu::seen(view, one))));
+                lines.push(Line::from("T – изучить".fg(Color::DarkGray)));
             }
         }
     }
-    let Some(watch) = &view.base.telescope else { return };
-    let (picture, color) = match watch.look {
-        Look::Visible(_) => (["     ", " ▒▓░ ", "     "], Color::White),
-        Look::Spectrum(_) => (["     ", "▌▐║▌▐", "     "], Color::LightBlue),
-        Look::Thermal(_) => ([" ░░░ ", "░░▒░░", " ░░░ "], Color::Red),
-        Look::Survey => return,
-    };
-    let left = area.x + area.width.saturating_sub(5) / 2;
-    let top = area.y + area.height.saturating_sub(3) / 2;
-    for (row, line) in picture.iter().enumerate() {
-        buffer.set_string(left, top + row as u16, line, Style::new().fg(color));
+    if view.base.telescope.is_none() && lines.len() < 3 {
+        lines.push(Line::from("T – навести".fg(Color::DarkGray)));
     }
-}
-
-/// Случайное с виду, но всегда одинаковое число для клетки неба.
-fn scramble(x: u64, y: u64) -> u64 {
-    let mut value = x.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ y.wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
-    value ^= value >> 29;
-    value = value.wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    value ^ (value >> 32)
+    frame.render_widget(Paragraph::new(lines).fg(Color::Gray).wrap(Wrap { trim: true }), data);
 }
 
 // --- Строка состояния ---
@@ -387,16 +361,20 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &App, view: &View) {
     let fold = if app.expanded { "свернуть" } else { "раскрыть" };
     let hints = if !app.menus.is_empty() {
         "↑↓ выбрать   Enter дальше   Esc назад   Пробел пауза   1-5 скорость времени".to_string()
+    } else if app.radar.open {
+        "+/- дальность  Esc закрыть  1-5 время  Пробел пауза  ? помощь  Q".into()
     } else {
         match app.window {
             Window::Journal => {
-                "S корабли  M модуль  C Церера  T телескоп  1-5 время  Tab окно  ? помощь  Q".into()
+                "S корабли  M модуль  C Церера  T телескоп  R радар  1-5 время  Tab окно  ?  Q".into()
             }
             Window::Map => {
                 format!("←↑↓→ двигать  +/- масштаб  0 к модулю  Enter {fold}  Tab окно  ? помощь")
             }
             Window::Ships => format!("S приказы кораблям  Enter {fold}  Tab окно  1-5 время  ? помощь  Q"),
-            Window::Telescope => format!("T навести  Enter {fold}  Tab окно  1-5 время  ? помощь  Q"),
+            Window::Telescope => {
+                format!("←↑↓→ повернуть  +/- увеличение  0 к цели  T навести  Enter {fold}  Tab")
+            }
         }
     };
     let text = vec![status, Line::from(hints.fg(Color::DarkGray))];
@@ -491,9 +469,30 @@ mod tests {
     fn smallest_screen_shows_everything() {
         let text = rendered(&app(), 80, 24);
         for part in
-            ["Журнал", "Карта", "Телескоп", "Корабли", "YOLO812", "До пенсии", "Кислород", "помощь", "@"]
+            ["Журнал", "Карта", "Телескоп", "Корабли", "YOLO812", "До пенсии", "Кислород", "R радар", "@"]
         {
             assert!(text.contains(part), "нет «{part}»:\n{text}");
+        }
+    }
+
+    #[test]
+    fn radar_covers_the_other_windows() {
+        let mut app = app();
+        app.press(KeyCode::Char('r'));
+        let text = rendered(&app, 80, 24);
+        for part in ["Радар, до 200 км", "YOLO812: рядом", "Больше никого", "@"] {
+            assert!(text.contains(part), "нет «{part}»:\n{text}");
+        }
+        assert!(!text.contains("Журнал"));
+    }
+
+    #[test]
+    fn help_fits_the_smallest_screen() {
+        for topic in 0..menu::HELP.len() {
+            let mut app = app();
+            app.menus.push((menu::Page::HelpAbout(topic), 0));
+            let text = rendered(&app, 80, 24);
+            assert!(text.contains("Понятно"), "{text}");
         }
     }
 
@@ -534,6 +533,7 @@ mod tests {
             KeyCode::Char('m'),
             KeyCode::Char('c'),
             KeyCode::Char('t'),
+            KeyCode::Char('r'),
             KeyCode::Tab,
             KeyCode::Left,
             KeyCode::Char('+'),
@@ -545,7 +545,7 @@ mod tests {
             app.game.speed = 4;
             let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
             for step in 0..4000 {
-                let roll = scramble(seed * 1_000_003 + step, 77);
+                let roll = sky::scramble(seed * 1_000_003 + step, 77);
                 app.press(keys[(roll % keys.len() as u64) as usize]);
                 app.advance(Duration::from_millis(500));
                 terminal.draw(|frame| draw(frame, &app)).unwrap();
@@ -574,7 +574,7 @@ mod tests {
             ("Журнал", "Готов копать"),
             ("Карта", "Церера"),
             ("Корабли", "приказов нет"),
-            ("Телескоп", "Свободен"),
+            ("Телескоп", "[C] Церера"),
         ] {
             let text = rendered(&app, 80, 24);
             assert!(text.contains(title) && text.contains(inside), "{title}:\n{text}");

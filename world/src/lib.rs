@@ -35,7 +35,7 @@ pub use reports::Report;
 pub use rocks::{Rock, RockId, RockKind};
 pub use ships::{Location, Place, Ship, ShipId, ShipKind};
 pub use units::{DAY, HOUR, MINUTE, Mass, Point, Time};
-pub use view::{RockView, ShipView, View};
+pub use view::{Echo, EchoKind, RockView, ShipView, View};
 pub use wear::Wear;
 pub use world::{Prospector, ProspectorId, World};
 
