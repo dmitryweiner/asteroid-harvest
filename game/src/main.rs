@@ -26,9 +26,12 @@ const LONGEST_STEP: Duration = Duration::from_millis(250);
 
 fn main() -> io::Result<()> {
     let path = save::default_path()?;
-    let game = save::load(&path)?.unwrap_or_else(new_game);
+    let mut app = match save::load(&path)? {
+        Some(game) => App::resumed(game),
+        None => App::new(new_game()),
+    };
     // `run` возвращает терминал в исходное состояние и при ошибке, и при панике.
-    ratatui::run(|terminal| play(terminal, game, &path))
+    ratatui::run(|terminal| play(terminal, &mut app, &path))
 }
 
 fn new_game() -> Game {
@@ -36,12 +39,11 @@ fn new_game() -> Game {
     Game::new(seed)
 }
 
-fn play(terminal: &mut DefaultTerminal, game: Game, path: &Path) -> io::Result<()> {
-    let mut app = App::new(game);
+fn play(terminal: &mut DefaultTerminal, app: &mut App, path: &Path) -> io::Result<()> {
     let mut last = Instant::now();
     let mut saved = Instant::now();
     loop {
-        terminal.draw(|frame| screen::draw(frame, &app))?;
+        terminal.draw(|frame| screen::draw(frame, app))?;
         let deadline = last + FRAME;
         while event::poll(deadline.saturating_duration_since(Instant::now()))? {
             if let Event::Key(key) = event::read()?
@@ -52,7 +54,7 @@ fn play(terminal: &mut DefaultTerminal, game: Game, path: &Path) -> io::Result<(
                     // Погибшего сохранять незачем, его файл уже стёрт.
                     Wish::Quit if app.over => return Ok(()),
                     Wish::Quit => return save::store(path, &app.game),
-                    Wish::NewGame => app = App::new(new_game()),
+                    Wish::NewGame => *app = App::new(new_game()),
                 }
             }
         }

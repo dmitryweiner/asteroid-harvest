@@ -43,3 +43,6 @@
 ## Скрипты
 
 - `scripts/pty_check.py` – запускает игру в псевдотерминале, нажимает клавиши и проверяет, что терминал не испорчен.
+- `cargo run --release -p asteroid-harvest-world --example balance [миров] [суток]` – сколько бот зарабатывает на каждом
+  сырье. Запускать после любой правки `world/src/balance.rs`; 10 миров на 360 суток – около 8 секунд.
+- `cargo run --release -p asteroid-harvest-world --example trace мир суток сырьё` – события одной партии бота.

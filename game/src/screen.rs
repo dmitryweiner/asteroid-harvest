@@ -456,6 +456,45 @@ mod tests {
     }
 
     #[test]
+    fn random_keys_never_break_the_game() {
+        use std::time::Duration;
+        let keys = [
+            KeyCode::Down,
+            KeyCode::Down,
+            KeyCode::Down,
+            KeyCode::PageDown,
+            KeyCode::Up,
+            KeyCode::Enter,
+            KeyCode::Enter,
+            KeyCode::Enter,
+            KeyCode::Enter,
+            KeyCode::Esc,
+            KeyCode::Char('п'),
+            KeyCode::Char('м'),
+            KeyCode::Char('ц'),
+            KeyCode::Char('т'),
+            KeyCode::Char('к'),
+            KeyCode::PageUp,
+        ];
+        for seed in 0..3 {
+            let mut app = App::new(Game::new(seed));
+            app.game.speed = 4;
+            let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+            for step in 0..4000 {
+                let roll = scramble(seed * 1_000_003 + step, 77);
+                app.press(keys[(roll % keys.len() as u64) as usize]);
+                app.advance(Duration::from_millis(500));
+                terminal.draw(|frame| draw(frame, &app)).unwrap();
+                // Мир после любого вмешательства сохраняется и читается.
+                if step % 2000 == 0 {
+                    let text = serde_json::to_string(&app.game).unwrap();
+                    assert_eq!(serde_json::from_str::<Game>(&text).unwrap().world, app.game.world);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn end_screen_mentions_pension() {
         let mut app = app();
         app.over = true;

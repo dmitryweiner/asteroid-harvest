@@ -90,7 +90,7 @@ pub struct Price {
 
 pub const fn price(good: Good) -> Price {
     match good {
-        Good::Nickel => Price { sell: 1200, buy: None },
+        Good::Nickel => Price { sell: 1000, buy: None },
         Good::Methane => Price { sell: 500, buy: Some(700) },
         Good::Hydrocarbons => Price { sell: 350, buy: None },
         Good::Iron => Price { sell: 250, buy: None },

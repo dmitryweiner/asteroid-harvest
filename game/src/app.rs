@@ -37,6 +37,14 @@ impl App {
         App { game, menus: Vec::new(), scroll: 0, big_map: false, toast: None, over: false }
     }
 
+    /// Прежняя партия начинается с паузы: скорость могла остаться большой.
+    pub fn resumed(game: Game) -> App {
+        let mut app = App::new(game);
+        app.game.paused = true;
+        app.say("С возвращением. Пробел – продолжить");
+        app
+    }
+
     pub fn toast(&self) -> Option<&str> {
         self.toast.as_ref().map(|(text, _)| text.as_str())
     }
@@ -292,6 +300,16 @@ mod tests {
         type_keys(&mut app, "+++ ");
         assert_eq!((app.game.speed, app.game.paused), (4, true));
         assert_eq!(type_keys(&mut app, "q"), Wish::Quit);
+    }
+
+    #[test]
+    fn resumed_game_waits_for_the_player() {
+        let mut app = App::resumed(Game::new(1));
+        app.advance(Duration::from_secs(10));
+        assert_eq!(app.game.world.time(), 0);
+        type_keys(&mut app, " ");
+        app.advance(Duration::from_secs(10));
+        assert_eq!(app.game.world.time(), 10);
     }
 
     #[test]
