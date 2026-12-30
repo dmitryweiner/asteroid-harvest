@@ -7,6 +7,7 @@ mod journal;
 mod menu;
 mod save;
 mod screen;
+mod windows;
 
 use std::io;
 use std::path::Path;

@@ -5,15 +5,16 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Clear, Paragraph, Widget, Wrap};
-use world::balance::{PENSION, REGION_RADIUS};
-use world::{Location, Look, Place, Point, RockKind, ShipKind, View};
+use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Widget, Wrap};
+use world::balance::PENSION;
+use world::{Location, Look, Place, Point, RockKind, ShipKind, ShipView, View};
 
 use crate::app::App;
 use crate::format::*;
 use crate::game::SPEEDS;
 use crate::journal::{Entry, Tone};
 use crate::menu;
+use crate::windows::Window;
 
 /// Наименьший терминал, в котором помещаются все панели.
 pub const MIN_WIDTH: u16 = 80;
@@ -36,19 +37,43 @@ pub fn draw(frame: &mut Frame, app: &App) {
         return draw_end(frame, area, view);
     }
     let [top, bottom] = Layout::vertical([Constraint::Fill(1), Constraint::Length(4)]).areas(area);
-    if app.big_map {
-        draw_map(frame, top, view, true);
+    if app.expanded {
+        draw_window(frame, top, app, view, app.window);
     } else {
         let [left, right] = Layout::horizontal([Constraint::Fill(5), Constraint::Fill(3)]).areas(top);
         let [journal, telescope] = Layout::vertical([Constraint::Fill(1), Constraint::Length(7)]).areas(left);
         let [map, ships] = Layout::vertical([Constraint::Fill(1), Constraint::Length(8)]).areas(right);
-        draw_journal(frame, journal, app);
-        draw_telescope(frame, telescope, view);
-        draw_map(frame, map, view, false);
-        draw_ships(frame, ships, view);
+        draw_window(frame, journal, app, view, Window::Journal);
+        draw_window(frame, map, app, view, Window::Map);
+        draw_window(frame, ships, app, view, Window::Ships);
+        draw_window(frame, telescope, app, view, Window::Telescope);
     }
     draw_status(frame, bottom, app, view);
     draw_menu(frame, top, app);
+}
+
+fn draw_window(frame: &mut Frame, area: Rect, app: &App, view: &View, window: Window) {
+    let title = match window {
+        Window::Journal if app.scroll > 0 => "Журнал, листаем назад (End – к последним)".into(),
+        Window::Journal => "Журнал".into(),
+        Window::Map => format!("Карта, ±{}", distance(app.eye.radius())),
+        Window::Ships => "Корабли".into(),
+        Window::Telescope => "Телескоп".to_string(),
+    };
+    let mut block = panel(title.clone());
+    if window == app.window {
+        // Активное окно заметно и без цвета: у него двойная рамка.
+        block = panel(title).border_type(BorderType::Double).border_style(Style::new().fg(Color::White));
+    }
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    match window {
+        Window::Journal => draw_journal(frame, inner, app),
+        Window::Map => draw_map(frame, inner, app, view),
+        Window::Ships if app.expanded => draw_fleet(frame, inner, view),
+        Window::Ships => draw_ships(frame, inner, view),
+        Window::Telescope => draw_telescope(frame, inner, view, app.expanded),
+    }
 }
 
 fn panel(title: impl Into<String>) -> Block<'static> {
@@ -58,15 +83,7 @@ fn panel(title: impl Into<String>) -> Block<'static> {
 
 // --- Журнал ---
 
-fn draw_journal(frame: &mut Frame, area: Rect, app: &App) {
-    let title = if app.scroll > 0 {
-        "Журнал, листаем назад (End – к последним)"
-    } else {
-        "Журнал"
-    };
-    let block = panel(title);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+fn draw_journal(frame: &mut Frame, inner: Rect, app: &App) {
     let entries = app.game.journal.entries();
     let height = inner.height as usize;
     let mut lines: Vec<Line> = Vec::new();
@@ -174,13 +191,9 @@ impl Chart {
     }
 }
 
-fn draw_map(frame: &mut Frame, area: Rect, view: &View, big: bool) {
+fn draw_map(frame: &mut Frame, inner: Rect, app: &App, view: &View) {
     let home = view.module().place;
-    let (center, radius) = if big { (Point::CERES, REGION_RADIUS) } else { (home, REGION_RADIUS / 5 * 2) };
-    let block = panel(format!("Карта, ±{}", distance(radius)));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let chart = Chart::new(inner, center, radius);
+    let chart = Chart::new(inner, app.eye.center(home), app.eye.radius());
     let buffer = frame.buffer_mut();
 
     for ship in &view.ships {
@@ -215,7 +228,8 @@ fn draw_map(frame: &mut Frame, area: Rect, view: &View, big: bool) {
     }
     chart.label(buffer, home, "вы", Color::White);
     chart.label(buffer, Point::CERES, "Церера", Color::LightMagenta);
-    if big {
+    // В маленьком окне имена помещаются только на крупном масштабе.
+    if app.expanded || app.eye.radius() <= 600_000_000 {
         for ship in view.harvesters().filter(|ship| !ship.home) {
             chart.label(buffer, ship.place, &ship.name, Color::White);
         }
@@ -227,37 +241,54 @@ fn draw_map(frame: &mut Frame, area: Rect, view: &View, big: bool) {
 
 // --- Корабли ---
 
-fn draw_ships(frame: &mut Frame, area: Rect, view: &View) {
-    let block = panel("Корабли");
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let lines: Vec<Line> = view
-        .ships
-        .iter()
-        .take(inner.height as usize)
-        .map(|one| {
-            let color = match () {
-                _ if !one.report.broken.is_empty() => Color::Yellow,
-                // О молчании журнал не напомнит, надо заметить самому.
-                _ if !one.in_touch => Color::DarkGray,
-                _ => Color::Gray,
-            };
-            Line::from(vec![format!("{:<8}", ship(one)).fg(Color::Cyan), menu::doing(view, one).fg(color)])
-        })
-        .collect();
+/// Поломки и молчание заметны по цвету. В журнале о молчании не пишут.
+fn ship_color(one: &ShipView) -> Color {
+    if one.in_touch && one.report.broken.is_empty() { Color::Gray } else { Color::Yellow }
+}
+
+fn draw_ships(frame: &mut Frame, inner: Rect, view: &View) {
+    let line = |one: &ShipView| {
+        let mut state = menu::doing(view, one);
+        if !one.in_touch && state.chars().count() + 8 > inner.width as usize {
+            // Сколько он молчит, видно в раскрытом окне.
+            state = format!("молчит {}", menu::silence(view, one));
+        }
+        Line::from(vec![format!("{:<8}", ship(one)).fg(Color::Cyan), state.fg(ship_color(one))])
+    };
+    let lines: Vec<Line> = view.ships.iter().map(line).collect();
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+/// Раскрытое окно: по три строки на корабль.
+fn draw_fleet(frame: &mut Frame, inner: Rect, view: &View) {
+    let mut lines = Vec::new();
+    for one in &view.ships {
+        let state = menu::doing(view, one);
+        lines.push(Line::from(vec![format!("{:<8}", ship(one)).fg(Color::Cyan), state.fg(ship_color(one))]));
+        let mut details = format!("заряд {}%", menu::charge_percent(one));
+        if one.kind == ShipKind::Harvester {
+            details += &format!(", горючего {}, в трюме {}", mass(one.report.propellant), menu::cargo(one));
+        }
+        for part in &one.report.broken {
+            details += &format!(", сломан узел: {}", node(*part));
+        }
+        let order =
+            menu::task(one).map_or("приказов нет".into(), |task| format!("приказ: {task}"));
+        for text in [details, order] {
+            lines.push(Line::from(format!("        {text}").fg(Color::Gray)));
+        }
+    }
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
 // --- Телескоп ---
 
-fn draw_telescope(frame: &mut Frame, area: Rect, view: &View) {
-    let block = panel("Телескоп");
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let [sky, data] = Layout::horizontal([Constraint::Fill(1), Constraint::Length(22)]).areas(inner);
+fn draw_telescope(frame: &mut Frame, inner: Rect, view: &View, expanded: bool) {
+    let width = if expanded { 38 } else { 22 };
+    let [sky, data] = Layout::horizontal([Constraint::Fill(1), Constraint::Length(width)]).areas(inner);
     draw_sky(frame.buffer_mut(), sky, view);
-    let lines = match &view.base.telescope {
-        None => vec![Line::from("Свободен"), Line::from("т – навести".fg(Color::DarkGray))],
+    let mut lines = match &view.base.telescope {
+        None => vec![Line::from("Свободен"), Line::from("T – навести".fg(Color::DarkGray))],
         Some(watch) => {
             let band = match watch.look {
                 Look::Visible(_) | Look::Survey => "видимый",
@@ -271,7 +302,14 @@ fn draw_telescope(frame: &mut Frame, area: Rect, view: &View) {
             ]
         }
     };
-    frame.render_widget(Paragraph::new(lines).fg(Color::Gray), data);
+    if expanded
+        && let Some(Look::Visible(id) | Look::Spectrum(id)) = view.base.telescope.as_ref().map(|it| it.look)
+        && let Some(one) = view.rock(id)
+    {
+        lines.push(Line::default());
+        lines.extend(menu::rock_details(view, one).into_iter().map(Line::from));
+    }
+    frame.render_widget(Paragraph::new(lines).fg(Color::Gray).wrap(Wrap { trim: true }), data);
 }
 
 /// Звёзды. Небо медленно поворачивается, за сутки на одну клетку.
@@ -298,7 +336,8 @@ fn draw_sky(buffer: &mut Buffer, area: Rect, view: &View) {
         Look::Thermal(_) => ([" ░░░ ", "░░▒░░", " ░░░ "], Color::Red),
         Look::Survey => return,
     };
-    let (left, top) = (area.x + (area.width.saturating_sub(5)) / 2, area.y + 1);
+    let left = area.x + area.width.saturating_sub(5) / 2;
+    let top = area.y + area.height.saturating_sub(3) / 2;
     for (row, line) in picture.iter().enumerate() {
         buffer.set_string(left, top + row as u16, line, Style::new().fg(color));
     }
@@ -343,10 +382,20 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &App, view: &View) {
         format!(" Заряд {charge}% ").fg(charge_color),
         format!(" {}", money(view.money)).fg(Color::Gray),
     ]);
-    let hints = if app.menus.is_empty() {
-        "П приказы  М модуль  Ц Церера  Т телескоп  К карта  1-5 время  ? помощь  Q"
+    let fold = if app.expanded { "свернуть" } else { "раскрыть" };
+    let hints = if !app.menus.is_empty() {
+        "↑↓ выбрать   Enter дальше   Esc назад   Пробел пауза   1-5 скорость времени".to_string()
     } else {
-        "↑↓ выбрать   Enter дальше   Esc назад   Пробел пауза   1-5 скорость времени"
+        match app.window {
+            Window::Journal => {
+                "S корабли  M модуль  C Церера  T телескоп  1-5 время  Tab окно  ? помощь  Q".into()
+            }
+            Window::Map => {
+                format!("←↑↓→ двигать  +/- масштаб  0 к модулю  Enter {fold}  Tab окно  ? помощь")
+            }
+            Window::Ships => format!("S приказы кораблям  Enter {fold}  Tab окно  1-5 время  ? помощь  Q"),
+            Window::Telescope => format!("T навести  Enter {fold}  Tab окно  1-5 время  ? помощь  Q"),
+        }
     };
     let text = vec![status, Line::from(hints.fg(Color::DarkGray))];
     frame.render_widget(Paragraph::new(text).block(block), area);
@@ -449,7 +498,7 @@ mod tests {
     #[test]
     fn long_menus_scroll_to_the_selected_line() {
         let mut app = app();
-        app.press(KeyCode::Char('т'));
+        app.press(KeyCode::Char('t'));
         app.press(KeyCode::Up);
         let text = rendered(&app, 80, 24);
         assert!(text.contains("52 из 52"), "{text}");
@@ -469,11 +518,14 @@ mod tests {
             KeyCode::Enter,
             KeyCode::Enter,
             KeyCode::Esc,
-            KeyCode::Char('п'),
-            KeyCode::Char('м'),
-            KeyCode::Char('ц'),
-            KeyCode::Char('т'),
-            KeyCode::Char('к'),
+            KeyCode::Char('s'),
+            KeyCode::Char('m'),
+            KeyCode::Char('c'),
+            KeyCode::Char('t'),
+            KeyCode::Tab,
+            KeyCode::Left,
+            KeyCode::Char('+'),
+            KeyCode::Char('-'),
             KeyCode::PageUp,
         ];
         for seed in 0..3 {
@@ -492,6 +544,64 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn every_window_expands() {
+        let mut app = app();
+        app.press(KeyCode::Enter);
+        for (title, inside) in [
+            ("Журнал", "Готов копать"),
+            ("Карта", "Церера"),
+            ("Корабли", "приказов нет"),
+            ("Телескоп", "Свободен"),
+        ] {
+            let text = rendered(&app, 80, 24);
+            assert!(text.contains(title) && text.contains(inside), "{title}:\n{text}");
+            let others = ["Журнал", "Карта", "Корабли", "Телескоп"]
+                .iter()
+                .filter(|name| text.contains(&format!(" {name}")))
+                .count();
+            assert_eq!(others, 1, "{text}");
+            app.press(KeyCode::Tab);
+        }
+    }
+
+    #[test]
+    fn silent_ship_is_marked_as_probably_broken() {
+        let mut app = app();
+        app.game = silent_game();
+        assert!(rendered(&app, 80, 24).contains("YOLO812 молчит (сломан?)"));
+        app.window = Window::Ships;
+        app.expanded = true;
+        let text = rendered(&app, 80, 24);
+        assert!(text.contains("сут (сломан?)"), "{text}");
+    }
+
+    /// Партия, в которой комбайн улетел и у него сломался передатчик.
+    fn silent_game() -> Game {
+        use world::{Command, DAY, Destination, HOUR, Order};
+        for seed in 0..200 {
+            let mut game = Game::new(seed);
+            let ship = game.view().ships[1].id;
+            let order = Order::Fly { to: Destination::Ceres };
+            game.execute(Command::Order { ship, order, repeat: false }).unwrap();
+            for _ in 0..200 * DAY / HOUR {
+                for _ in 0..HOUR {
+                    game.world.tick();
+                }
+                game.world.take_events();
+                let view = game.view();
+                let lost = &view.ships[1];
+                if !view.radio || !view.alive {
+                    break;
+                }
+                if !lost.in_touch && view.time - lost.report.time > 12 * DAY {
+                    return game;
+                }
+            }
+        }
+        panic!("ни у кого не сломался передатчик");
     }
 
     #[test]

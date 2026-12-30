@@ -5,9 +5,10 @@ use std::time::Duration;
 use ratatui::crossterm::event::KeyCode;
 use world::Command;
 
-use crate::game::{Game, SPEEDS};
+use crate::game::Game;
 use crate::journal::refusal;
 use crate::menu::{self, Choice, Page};
+use crate::windows::{MapEye, Window};
 
 /// Столько держится подсказка внизу экрана.
 const TOAST: Duration = Duration::from_secs(4);
@@ -18,7 +19,11 @@ pub struct App {
     pub menus: Vec<(Page, usize)>,
     /// На сколько записей журнал отлистан назад.
     pub scroll: usize,
-    pub big_map: bool,
+    /// Активное окно. Стрелки действуют на него.
+    pub window: Window,
+    /// Активное окно раскрыто на весь пульт.
+    pub expanded: bool,
+    pub eye: MapEye,
     toast: Option<(String, Duration)>,
     /// Старатель погиб.
     pub over: bool,
@@ -34,7 +39,16 @@ pub enum Wish {
 
 impl App {
     pub fn new(game: Game) -> App {
-        App { game, menus: Vec::new(), scroll: 0, big_map: false, toast: None, over: false }
+        App {
+            game,
+            menus: Vec::new(),
+            scroll: 0,
+            window: Window::default(),
+            expanded: false,
+            eye: MapEye::default(),
+            toast: None,
+            over: false,
+        }
     }
 
     /// Прежняя партия начинается с паузы: скорость могла остаться большой.
@@ -67,9 +81,13 @@ impl App {
     }
 
     pub fn press(&mut self, key: KeyCode) -> Wish {
+        let key = match key {
+            KeyCode::Char(letter) => KeyCode::Char(latin(letter)),
+            other => other,
+        };
         if self.over {
             return match key {
-                KeyCode::Char('q' | 'й') | KeyCode::Esc => Wish::Quit,
+                KeyCode::Char('q') | KeyCode::Esc => Wish::Quit,
                 KeyCode::Enter => Wish::NewGame,
                 _ => Wish::Continue,
             };
@@ -80,28 +98,48 @@ impl App {
                 self.game.speed = digit as usize - '1' as usize;
                 self.game.paused = false;
             }
-            KeyCode::Char('+' | '=') => self.game.speed = (self.game.speed + 1).min(SPEEDS.len() - 1),
-            KeyCode::Char('-') => self.game.speed = self.game.speed.saturating_sub(1),
             _ if !self.menus.is_empty() => self.press_in_menu(key),
-            // Буквы русские, рядом – латинские на случай другой раскладки.
-            KeyCode::Char('п' | 'П' | 'p' | 'р') => self.open(Page::Ships),
-            KeyCode::Char('м' | 'М' | 'm') => self.open(Page::Module),
-            KeyCode::Char('ц' | 'Ц' | 'c' | 'с') => self.open(Page::Ceres),
-            KeyCode::Char('т' | 'Т' | 't') => self.open(Page::Telescope),
-            KeyCode::Char('к' | 'К' | 'k') => self.big_map = !self.big_map,
-            KeyCode::Char('?' | 'h' | ',') | KeyCode::F(1) => self.open(Page::Help),
+            KeyCode::Char('s') => self.open(Page::Ships),
+            KeyCode::Char('m') => self.open(Page::Module),
+            KeyCode::Char('c') => self.open(Page::Ceres),
+            KeyCode::Char('t') => self.open(Page::Telescope),
+            KeyCode::Char('?') | KeyCode::F(1) => self.open(Page::Help),
+            KeyCode::Tab => self.window = self.window.next(),
+            KeyCode::BackTab => self.window = self.window.previous(),
+            KeyCode::Enter => self.expanded = !self.expanded,
+            KeyCode::Esc => self.expanded = false,
+            KeyCode::Char('q') => return Wish::Quit,
+            // Масштаб есть только у карты, поэтому выбирать её для этого незачем.
+            KeyCode::Char('+' | '=') => self.eye.closer(),
+            KeyCode::Char('-') => self.eye.farther(),
+            _ if self.window == Window::Map => self.press_in_map(key),
+            _ if self.window == Window::Journal => self.press_in_journal(key),
+            _ => {}
+        }
+        Wish::Continue
+    }
+
+    fn press_in_map(&mut self, key: KeyCode) {
+        let (right, up) = match key {
+            KeyCode::Left => (-1, 0),
+            KeyCode::Right => (1, 0),
+            KeyCode::Up => (0, 1),
+            KeyCode::Down => (0, -1),
+            KeyCode::Home | KeyCode::Char('0') => return self.eye.go_home(),
+            _ => return,
+        };
+        self.eye.shift(self.game.view().module().place, right, up);
+    }
+
+    fn press_in_journal(&mut self, key: KeyCode) {
+        match key {
             KeyCode::Up => self.scroll_by(1),
             KeyCode::PageUp => self.scroll_by(10),
             KeyCode::Down => self.scroll = self.scroll.saturating_sub(1),
             KeyCode::PageDown => self.scroll = self.scroll.saturating_sub(10),
-            KeyCode::End | KeyCode::Esc => {
-                self.scroll = 0;
-                self.big_map = false;
-            }
-            KeyCode::Char('q' | 'й' | 'Q' | 'Й') => return Wish::Quit,
+            KeyCode::End => self.scroll = 0,
             _ => {}
         }
-        Wish::Continue
     }
 
     fn scroll_by(&mut self, entries: usize) {
@@ -135,7 +173,7 @@ impl App {
                 self.menus.pop();
                 return;
             }
-            KeyCode::Char('q' | 'й') => {
+            KeyCode::Char('q') => {
                 self.menus.clear();
                 return;
             }
@@ -187,6 +225,21 @@ impl App {
     }
 }
 
+/// Буква, которая написана на той же клавише в английской раскладке: русскую можно не переключать.
+fn latin(letter: char) -> char {
+    let letter = letter.to_lowercase().next().unwrap_or(letter);
+    match letter {
+        'ы' => 's',
+        'ь' => 'm',
+        'с' => 'c',
+        'е' => 't',
+        'й' => 'q',
+        // Клавиша «?» без Shift, в обеих раскладках.
+        '/' | '.' => '?',
+        other => other,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -225,7 +278,7 @@ mod tests {
     #[test]
     fn water_can_be_ordered_from_the_keyboard() {
         let mut app = app();
-        type_keys(&mut app, "п");
+        type_keys(&mut app, "s");
         for text in ["YOLO812", "Добывать", "дом", "Вода", "5 т", "Домой, и так по кругу", "Выполнять"]
         {
             pick(&mut app, text);
@@ -239,7 +292,7 @@ mod tests {
     #[test]
     fn module_can_be_sent_to_ceres() {
         let mut app = app();
-        type_keys(&mut app, "м");
+        type_keys(&mut app, "m");
         for text in ["Лететь", "На Цереру", "Выполнять"] {
             pick(&mut app, text);
         }
@@ -251,19 +304,19 @@ mod tests {
     #[test]
     fn telescope_processor_and_shop_work_from_the_keyboard() {
         let mut app = app();
-        type_keys(&mut app, "т");
+        type_keys(&mut app, "t");
         pick(&mut app, "Обзор неба");
         assert_eq!(app.game.view().base.telescope.unwrap().look, Look::Survey);
 
-        type_keys(&mut app, "м");
+        type_keys(&mut app, "m");
         pick(&mut app, "→ горючее");
         assert_eq!(app.game.view().base.processor, Processor::Fuel);
         assert_eq!(app.menus.len(), 1, "режим можно менять, не выходя из меню");
-        type_keys(&mut app, "<ц");
+        type_keys(&mut app, "<c");
         pick(&mut app, "Запчасть: бур");
         assert_eq!(app.game.view().warehouse.parts.total(), 1);
 
-        type_keys(&mut app, "ц");
+        type_keys(&mut app, "c");
         pick(&mut app, "Новый комбайн");
         assert_eq!(app.toast(), Some("Денег не хватает. В долг Церера не даёт"));
         assert_eq!(app.menus.len(), 1, "после отказа меню остаётся");
@@ -297,9 +350,49 @@ mod tests {
         let mut app = app();
         type_keys(&mut app, "4");
         assert_eq!(app.game.speed, 3);
-        type_keys(&mut app, "+++ ");
+        type_keys(&mut app, "5 ");
         assert_eq!((app.game.speed, app.game.paused), (4, true));
         assert_eq!(type_keys(&mut app, "q"), Wish::Quit);
+    }
+
+    #[test]
+    fn russian_layout_works_the_same() {
+        for (russian, english) in ["ы", "ь", "с", "е", "Ы"].into_iter().zip(["s", "m", "c", "t", "s"]) {
+            let (mut one, mut other) = (app(), app());
+            type_keys(&mut one, russian);
+            type_keys(&mut other, english);
+            assert_eq!(one.menus.len(), 1);
+            assert_eq!(one.menus, other.menus);
+        }
+        assert_eq!(type_keys(&mut app(), "й"), Wish::Quit);
+    }
+
+    #[test]
+    fn arrows_act_on_the_active_window() {
+        let mut app = app();
+        let home = app.game.view().module().place;
+        app.press(KeyCode::Up);
+        assert_eq!((app.scroll, app.eye.center(home)), (1, home));
+        app.press(KeyCode::Tab);
+        assert_eq!(app.window, Window::Map);
+        app.press(KeyCode::Up);
+        assert_eq!(app.scroll, 1);
+        assert!(app.eye.center(home).y > home.y);
+        type_keys(&mut app, "0");
+        assert_eq!(app.eye.center(home), home);
+        app.press(KeyCode::BackTab);
+        assert_eq!(app.window, Window::Journal);
+    }
+
+    #[test]
+    fn enter_expands_the_window_and_escape_folds_it() {
+        let mut app = app();
+        type_keys(&mut app, ">");
+        assert!(app.expanded);
+        app.press(KeyCode::Tab);
+        assert!(app.expanded, "в раскрытом виде Tab листает окна");
+        type_keys(&mut app, "<");
+        assert!(!app.expanded);
     }
 
     #[test]
@@ -316,7 +409,7 @@ mod tests {
     fn dead_prospector_can_only_leave_or_start_again() {
         let mut app = app();
         app.over = true;
-        assert_eq!(type_keys(&mut app, "п"), Wish::Continue);
+        assert_eq!(type_keys(&mut app, "s"), Wish::Continue);
         assert!(app.menus.is_empty());
         assert_eq!(type_keys(&mut app, ">"), Wish::NewGame);
     }

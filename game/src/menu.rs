@@ -290,10 +290,23 @@ pub fn charge_percent(ship: &ShipView) -> i64 {
     (ship.report.battery * 100 + capacity - 1) / capacity
 }
 
+/// Возможная причина молчания. Наверняка старатель её не знает.
+pub fn silence(view: &View, ship: &ShipView) -> &'static str {
+    if !view.radio {
+        // Не слышно никого: дело не в комбайне.
+        "(нет связи)"
+    } else if charge_percent(ship) <= 1 {
+        "(батарея?)"
+    } else {
+        "(сломан?)"
+    }
+}
+
 /// Чем корабль занят, насколько это известно.
 pub fn doing(view: &View, ship: &ShipView) -> String {
     if !ship.in_touch {
-        return format!("молчит {}", short_duration(view.time - ship.report.time));
+        let ago = short_duration(view.time - ship.report.time);
+        return format!("молчит {ago} {}", silence(view, ship));
     }
     let report = &ship.report;
     if report.battery == 0 {
@@ -331,6 +344,17 @@ fn ships(view: &View) -> Menu {
     menu
 }
 
+pub fn cargo(ship: &ShipView) -> String {
+    let list: Vec<String> = ship.report.hold.iter().map(|(good, mass)| amount(good, mass)).collect();
+    if list.is_empty() { "пусто".into() } else { list.join(", ") }
+}
+
+/// Приказ корабля целиком, если он есть.
+pub fn task(ship: &ShipView) -> Option<String> {
+    let task = ship.report.task.as_ref()?;
+    Some(format!("{}{}", describe(&task.order), if task.repeat { ", по кругу" } else { "" }))
+}
+
 fn describe(order: &Order) -> String {
     match order {
         Order::Fly { to } => match to {
@@ -359,13 +383,9 @@ fn ship_page(view: &View, one: &ShipView) -> Menu {
     }
     let mut now = doing(view, one);
     if one.in_touch
-        && let Some(task) = &report.task
+        && let Some(task) = task(one)
     {
-        now = format!(
-            "{now}. Приказ: {}{}",
-            describe(&task.order),
-            if task.repeat { ", по кругу" } else { "" }
-        );
+        now = format!("{now}. Приказ: {task}");
     }
     menu.say(format!("Сейчас: {now}."));
     menu.say(format!(
@@ -378,9 +398,7 @@ fn ship_page(view: &View, one: &ShipView) -> Menu {
     }
     let id = one.id;
     if one.kind == ShipKind::Harvester {
-        let cargo: Vec<String> = report.hold.iter().map(|(good, mass)| amount(good, mass)).collect();
-        let cargo = if cargo.is_empty() { "пусто".into() } else { cargo.join(", ") };
-        menu.say(format!("Горючего {}, в трюме {cargo}.", mass(report.propellant)));
+        menu.say(format!("Горючего {}, в трюме {}.", mass(report.propellant), cargo(one)));
         menu.open("Добывать…", Page::MineRock(id));
         menu.open("Отвезти со склада на Цереру…", Page::HaulGood(id));
         menu.open("Забрать заказ с Цереры", Page::Confirm(id, Order::Collect, false));
@@ -622,7 +640,7 @@ fn rock_line(view: &View, one: &RockView) -> String {
     )
 }
 
-fn rock_details(view: &View, one: &RockView) -> Vec<String> {
+pub fn rock_details(view: &View, one: &RockView) -> Vec<String> {
     let mut lines = vec![
         format!(
             "Состав: {}. До модуля {}, до Цереры {}.",
@@ -703,6 +721,9 @@ fn help() -> Menu {
         "Горючее – это метан и кислород, и тот же кислород вы вдыхаете.",
         "Железо, никель, углеводороды, метан и даже воду можно продать на Церере.",
         "Железо-никелевый астероид есть не дальше 700 тыс. км. Найдите его спектрометром.",
+        "Телескоп: T, выбрать астероид, потом «Уточнить место» или «Узнать состав». Там же обзор неба и тепловой поиск комбайна.",
+        "Окна: Tab и Shift+Tab переключают, Enter раскрывает и сворачивает. Журнал листают стрелки.",
+        "Карта: + и - меняют масштаб. Если карта активна, стрелки её двигают, а 0 возвращает к модулю.",
         "На карте: C Церера, @ модуль, < комбайн, # железо, o углистый богатый, * лёд, , пустой, · неизвестный, ? старые данные.",
         "Ускорение само не сбрасывается. Сохраняется игра тоже сама, вернуться назад нельзя.",
     ] {
