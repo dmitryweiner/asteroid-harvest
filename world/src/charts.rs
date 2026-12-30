@@ -95,9 +95,9 @@ impl World {
         self.write_chart(owner, chart);
     }
 
-    /// Корабль у самого камня: известно всё.
-    fn visit(&mut self, owner: ProspectorId, rock: &Rock) {
-        let chart = Chart {
+    /// Запись о камне, когда корабль стоит у него: известно всё.
+    fn exact_chart(&self, rock: &Rock) -> Chart {
+        Chart {
             rock: rock.id,
             seen: self.time,
             place: rock.position(self.time),
@@ -105,8 +105,20 @@ impl World {
             drift_error: 0,
             kind: Some(rock.kind),
             deposit: Some(rock.deposit.clone()),
-        };
-        self.write_chart(owner, chart);
+        }
+    }
+
+    /// Что старатель знает о камне сейчас. В каталог визит записывают раз в час, но пока у камня стоит корабль
+    /// и он на связи, ждать записи незачем: всё видно и так.
+    pub(crate) fn current_chart(&self, owner: ProspectorId, chart: &Chart) -> Chart {
+        let place = Some(Place::Rock(chart.rock));
+        let watched = (0..self.ships.len()).any(|index| {
+            self.ships[index].owner == owner && self.ships[index].place() == place && self.in_touch(index)
+        });
+        match self.rock(chart.rock) {
+            Some(rock) if watched => self.exact_chart(rock),
+            _ => chart.clone(),
+        }
     }
 
     fn write_chart(&mut self, owner: ProspectorId, chart: Chart) {
@@ -121,9 +133,10 @@ impl World {
     pub(crate) fn note_rock(&mut self, index: usize) {
         if let Location::At(Place::Rock(id)) = self.ships[index].location
             && self.in_touch(index)
-            && let Some(rock) = self.rock(id).cloned()
+            && let Some(rock) = self.rock(id)
         {
-            self.visit(self.ships[index].owner, &rock);
+            let chart = self.exact_chart(rock);
+            self.write_chart(self.ships[index].owner, chart);
         }
     }
 

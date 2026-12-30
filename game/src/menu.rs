@@ -686,8 +686,8 @@ const ROCK_LIST: &str = "Ближние сверху. Справа – когд�
 /// Когда камень видели: «сейчас» или «130 сут назад».
 pub fn seen(view: &View, one: &RockView) -> String {
     let age = view.time - one.chart.seen;
-    // Камень, у которого стоит корабль, отмечают раз в час.
-    if age <= world::HOUR { "сейчас".into() } else { format!("{} назад", short_duration(age)) }
+    // Рядом стоит наш корабль.
+    if age == 0 { "сейчас".into() } else { format!("{} назад", short_duration(age)) }
 }
 
 pub fn rock_color(rock: &RockView) -> Color {
@@ -713,18 +713,27 @@ fn rock_line(view: &View, one: &RockView) -> String {
 }
 
 pub fn rock_details(view: &View, one: &RockView) -> Vec<String> {
+    let away = one.place.distance(view.module().place);
     let mut lines = vec![
         format!(
-            "Состав: {}. До модуля {}, до Цереры {}.",
+            "Состав: {}. {}, до Цереры {}.",
             rock_kind(one.chart.kind),
-            distance(one.place.distance(view.module().place)),
+            if away < 1000 {
+                "Вы здесь живёте".into()
+            } else {
+                format!("До модуля {}", distance(away))
+            },
             distance(one.place.distance(Point::CERES)),
         ),
-        format!(
-            "Видели {} назад, теперь ищите в пределах {}.",
-            duration(view.time - one.chart.seen),
-            distance(one.radius)
-        ),
+        if view.time == one.chart.seen {
+            "Место известно точно: там стоит ваш корабль.".into()
+        } else {
+            format!(
+                "Видели {} назад, теперь ищите в пределах {}.",
+                duration(view.time - one.chart.seen),
+                distance(one.radius)
+            )
+        },
     ];
     if let Some(deposit) = &one.chart.deposit {
         let list: Vec<String> = deposit.iter().map(|(good, mass)| amount(good, mass)).collect();

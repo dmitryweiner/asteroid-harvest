@@ -177,3 +177,26 @@ fn neighbour_shows_up_on_the_radar_shortly_before_arrival() {
     }
     assert!(coming(&world));
 }
+
+#[test]
+fn rock_under_the_ship_is_always_seen_right_now() {
+    let mut world = world();
+    let home = home_rock(&world);
+    let job = Order::Mine { rock: home, good: Good::Water, amount: Mass::tons(20), deliver: Depot::Home };
+    order(&mut world, YOLO, job, false);
+    for _ in 0..3 * HOUR / 17 {
+        (0..17).for_each(|_| world.tick());
+        let chart = world.view(ME).rock(home).unwrap().chart.clone();
+        assert_eq!(chart.seen, world.time);
+        assert_eq!(chart.deposit.as_ref(), Some(&world.rock(home).unwrap().deposit));
+    }
+    // Улетели оба – и время пошло. Комбайн первым: модуль увезёт горючее с собой.
+    fill_store(&mut world);
+    order(&mut world, YOLO, Order::Fly { to: Destination::Ceres }, false);
+    world.tick();
+    order(&mut world, MODULE, Order::Fly { to: Destination::Ceres }, false);
+    world.tick();
+    let left = world.time;
+    (0..2 * HOUR).for_each(|_| world.tick());
+    assert_eq!(world.view(ME).rock(home).unwrap().chart.seen, left);
+}

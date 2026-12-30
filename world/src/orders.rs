@@ -383,6 +383,8 @@ impl World {
         }
         // Вылет из дома старатель видит в иллюминатор, даже если передатчик молчит.
         let seen = self.in_touch(index);
+        // Последний взгляд на камень перед вылетом.
+        self.note_rock(index);
         let from = self.ship_position(index);
         let (to, arrive) = intercept(from, self.time, |time| self.expected_position(owner, place, time));
         let leg = Leg { from, to, bound: place, depart: self.time, arrive };

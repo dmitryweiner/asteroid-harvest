@@ -94,10 +94,9 @@ impl World {
     pub fn view(&self, owner: ProspectorId) -> View {
         let who = &self.prospectors[owner.0 as usize];
         let home = &self.ships[self.module_index(owner)];
-        let rocks = who.charts.iter().map(|chart| RockView {
-            place: chart.expected(self.time),
-            radius: chart.radius(self.time),
-            chart: chart.clone(),
+        let rocks = who.charts.iter().map(|chart| {
+            let chart = self.current_chart(owner, chart);
+            RockView { place: chart.expected(self.time), radius: chart.radius(self.time), chart }
         });
         let ships = (0..self.ships.len()).filter(|index| self.ships[*index].owner == owner).map(|index| {
             let ship = &self.ships[index];
