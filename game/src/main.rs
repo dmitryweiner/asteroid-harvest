@@ -5,9 +5,11 @@ mod format;
 mod game;
 mod journal;
 mod menu;
+mod save;
 mod screen;
 
 use std::io;
+use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ratatui::DefaultTerminal;
@@ -18,12 +20,15 @@ use game::Game;
 
 /// Кадр. Чаще незачем: спешить тут некуда.
 const FRAME: Duration = Duration::from_millis(50);
+const SAVE_EVERY: Duration = Duration::from_secs(60);
 /// Если компьютер уснул, мир не должен наверстать всё разом.
 const LONGEST_STEP: Duration = Duration::from_millis(250);
 
 fn main() -> io::Result<()> {
+    let path = save::default_path()?;
+    let game = save::load(&path)?.unwrap_or_else(new_game);
     // `run` возвращает терминал в исходное состояние и при ошибке, и при панике.
-    ratatui::run(play)
+    ratatui::run(|terminal| play(terminal, game, &path))
 }
 
 fn new_game() -> Game {
@@ -31,9 +36,10 @@ fn new_game() -> Game {
     Game::new(seed)
 }
 
-fn play(terminal: &mut DefaultTerminal) -> io::Result<()> {
-    let mut app = App::new(new_game());
+fn play(terminal: &mut DefaultTerminal, game: Game, path: &Path) -> io::Result<()> {
+    let mut app = App::new(game);
     let mut last = Instant::now();
+    let mut saved = Instant::now();
     loop {
         terminal.draw(|frame| screen::draw(frame, &app))?;
         let deadline = last + FRAME;
@@ -43,13 +49,24 @@ fn play(terminal: &mut DefaultTerminal) -> io::Result<()> {
             {
                 match app.press(key.code) {
                     Wish::Continue => {}
-                    Wish::Quit => return Ok(()),
+                    // Погибшего сохранять незачем, его файл уже стёрт.
+                    Wish::Quit if app.over => return Ok(()),
+                    Wish::Quit => return save::store(path, &app.game),
                     Wish::NewGame => app = App::new(new_game()),
                 }
             }
         }
         let now = Instant::now();
+        let was_over = app.over;
         app.advance((now - last).min(LONGEST_STEP));
         last = now;
+        if app.over && !was_over {
+            save::erase(path)?;
+        } else if !app.over && saved.elapsed() >= SAVE_EVERY {
+            saved = now;
+            if let Err(error) = save::store(path, &app.game) {
+                app.say(format!("Сохранить не удалось: {error}"));
+            }
+        }
     }
 }
