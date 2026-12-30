@@ -1,5 +1,6 @@
 //! Сценарии: несколько правил сразу, как в настоящей игре.
 
+mod help;
 mod knowledge;
 mod living;
 mod trade;

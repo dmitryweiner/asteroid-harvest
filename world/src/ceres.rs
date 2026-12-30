@@ -97,9 +97,13 @@ impl World {
         }
         let money = cost_of(mass, price(good).sell);
         let owner = self.ships[index].owner;
-        self.prospectors[owner.0 as usize].money += money;
+        let who = &mut self.prospectors[owner.0 as usize];
+        let held = who.debt.min(money / DEBT_SHARE);
+        let money = money - held;
+        who.debt -= held;
+        who.money += money;
         // Квитанцию присылает Церера, поэтому она приходит, даже если сам корабль молчит.
-        self.tell_by_radio(owner, News::Sold { ship: self.ships[index].id, good, mass, money });
+        self.tell_by_radio(owner, News::Sold { ship: self.ships[index].id, good, mass, money, held });
     }
 
     /// Грузит оплаченное, сколько поместится. Возвращает, взяли ли хоть что-нибудь.

@@ -24,6 +24,8 @@ pub enum Command {
         ship: ShipId,
     },
     Buy(Purchase),
+    /// Подать сигнал бедствия.
+    CallForHelp,
     SetProcessor(Processor),
     Print(Node),
     /// Навести телескоп. Прежнее наблюдение прерывается.
@@ -83,6 +85,10 @@ pub enum Refusal {
     NotOnCeres,
     /// Нечего брать.
     Nothing,
+    /// Сосед уже летит.
+    AlreadyCalled,
+    /// Звать на помощь рано: кислорода хватает и никто не застрял.
+    NotInTrouble,
 }
 
 impl World {
@@ -108,6 +114,7 @@ impl World {
                 self.radio(index, None)
             }
             Command::Buy(what) => self.buy(owner, what),
+            Command::CallForHelp => self.call_for_help(owner),
             Command::SetProcessor(mode) => {
                 self.set_processor(owner, mode);
                 Ok(())

@@ -356,7 +356,7 @@ fn scramble(x: u64, y: u64) -> u64 {
 // --- Строка состояния ---
 
 fn draw_status(frame: &mut Frame, area: Rect, app: &App, view: &View) {
-    let left = (PENSION - view.money).max(0);
+    let left = (PENSION - view.money + view.debt).max(0);
     let title = if left == 0 {
         "На пенсию накоплено. Но кто тогда будет верифицировать?".to_string()
     } else {

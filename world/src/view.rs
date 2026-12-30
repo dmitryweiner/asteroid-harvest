@@ -15,6 +15,9 @@ pub struct View {
     pub time: Time,
     pub alive: bool,
     pub money: i64,
+    pub debt: i64,
+    /// Когда прилетит сосед, если его позвали.
+    pub help_at: Option<Time>,
     /// Есть ли у старателя связь.
     pub radio: bool,
     /// На сколько суток хватит кислорода.
@@ -44,6 +47,8 @@ pub struct ShipView {
     pub home: bool,
     /// Столько груза надо выбросить, чтобы хватило горючего на перелёт. `None` – не надо или без толку.
     pub excess: Option<Mass>,
+    /// Горючего не хватит, даже если выбросить весь груз.
+    pub stranded: bool,
     /// Последнее, что известно. Если связь есть, то это «сейчас».
     pub report: Report,
     pub place: Point,
@@ -91,6 +96,7 @@ impl World {
                 in_touch: self.in_touch(index),
                 home: self.is_home(index),
                 excess: self.excess_cargo(index).filter(|_| self.in_touch(index)),
+                stranded: self.in_touch(index) && !self.aid_for(index).is_zero(),
                 report,
                 place,
             }
@@ -101,6 +107,8 @@ impl World {
             time: self.time,
             alive: who.alive,
             money: who.money,
+            debt: who.debt,
+            help_at: who.help_at,
             radio: self.has_radio(owner),
             breath_days: breath_days(home.hold[Good::Oxygen]),
             warehouse: who.warehouse.clone(),

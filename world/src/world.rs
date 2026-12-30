@@ -27,6 +27,12 @@ pub struct Prospector {
     pub warehouse: Warehouse,
     /// Каталог астероидов.
     pub charts: Vec<Chart>,
+    /// Когда прилетит сосед, если его позвали.
+    #[serde(default)]
+    pub help_at: Option<Time>,
+    /// Долг Церере за помощь.
+    #[serde(default)]
+    pub debt: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -88,6 +94,7 @@ impl World {
             }
         }
         for who in 0..self.prospectors.len() {
+            self.receive_help(who);
             self.breathe(who);
             if new_hour {
                 self.check_oxygen(who);
@@ -123,6 +130,8 @@ impl World {
             module: self.ships[module].id,
             warehouse: Warehouse::default(),
             charts: Vec::new(),
+            help_at: None,
+            debt: 0,
         });
         // Первый комбайн зовут именно так. Если из букв сложилось слово, то это случайность.
         let name = if id.0 == 0 { "YOLO812".to_string() } else { self.new_name() };

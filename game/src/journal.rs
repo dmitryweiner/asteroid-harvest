@@ -175,6 +175,8 @@ pub fn refusal(why: Refusal) -> &'static str {
         Refusal::NotTogether => "Корабль слишком далеко",
         Refusal::NotOnCeres => "Для этого надо быть на Церере",
         Refusal::Nothing => "Брать нечего",
+        Refusal::AlreadyCalled => "Сосед уже летит, быстрее не сможет",
+        Refusal::NotInTrouble => "Вы не в беде: воздух есть, никто не застрял",
     }
 }
 
@@ -242,8 +244,28 @@ fn phrase(view: &View, time: Time, news: &News) -> (String, String, Tone) {
             };
             (from(*ship), text, Good)
         }
-        News::Sold { good, mass, money: paid, .. } => {
-            (ceres(), format!("Приняли {}, вам {}", amount(*good, *mass), money(*paid)), Good)
+        News::Sold { good, mass, money: paid, held, .. } => {
+            let mut text = format!("Приняли {}, вам {}", amount(*good, *mass), money(*paid));
+            if *held > 0 {
+                text += &format!(", ещё {} в счёт долга", money(*held));
+            }
+            (ceres(), text, Good)
+        }
+        News::HelpComing { arrive, on_credit } => {
+            let bill = if *on_credit {
+                "Помощь записали в долг"
+            } else {
+                "Помощь оплачена"
+            };
+            let wait = duration(arrive - time);
+            (ceres(), format!("Сигнал приняли. Сосед уже вылетел, будет через {wait}. {bill}"), Good)
+        }
+        News::HelpCame => {
+            let text = "Я же говорил, через неделю. Кислород выгрузил. Заходите и вы, если что";
+            ("Сосед".into(), text.into(), Good)
+        }
+        News::HelpRefueled { ship, mass: fuel } => {
+            ("Сосед".into(), format!("{} заправил, дал {} горючего", from(*ship), mass(*fuel)), Good)
         }
         News::Dumped { ship, cargo } => {
             let list: Vec<String> = cargo.iter().map(|(good, mass)| amount(good, mass)).collect();

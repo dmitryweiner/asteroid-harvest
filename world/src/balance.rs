@@ -170,3 +170,15 @@ pub const LOOK_SURVEY: Time = 2 * DAY;
 pub const SPECTRUM_RANGE: i64 = 1_500_000_000;
 /// На таком расстоянии обзор неба замечает незнакомый камень, м.
 pub const SURVEY_RANGE: i64 = 2_000_000_000;
+
+// --- Сигнал бедствия ---
+
+/// Через столько прилетает сосед.
+pub const SOS_WAIT: Time = 7 * DAY;
+pub const SOS_COST: i64 = 20_000;
+/// Кислород, который он привозит, в сутках дыхания.
+pub const SOS_BREATH_DAYS: i64 = 60;
+/// Горючее для комбайна, который застрял вместе с модулем у камня без воды: хватит слетать на Цереру с грузом 5 т.
+pub const SOS_HOME_PROPELLANT: Mass = Mass::tons(10);
+/// Какую часть выручки Церера удерживает в счёт долга: одну `n`-ю.
+pub const DEBT_SHARE: i64 = 2;

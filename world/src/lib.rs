@@ -17,6 +17,7 @@ mod power;
 mod reports;
 mod rocks;
 mod ships;
+mod sos;
 mod units;
 mod view;
 mod wear;

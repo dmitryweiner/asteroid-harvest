@@ -73,7 +73,10 @@ pub enum News {
         ship: ShipId,
         good: Good,
         mass: Mass,
+        /// Сколько досталось старателю.
         money: i64,
+        /// Сколько удержали в счёт долга.
+        held: i64,
     },
     Done {
         ship: ShipId,
@@ -84,6 +87,18 @@ pub enum News {
     Failed {
         ship: ShipId,
         why: Failure,
+    },
+    /// Сигнал бедствия принят, сосед вылетел.
+    HelpComing {
+        arrive: Time,
+        on_credit: bool,
+    },
+    /// Сосед прилетел и выгрузил кислород.
+    HelpCame,
+    /// Он же заправил застрявший комбайн.
+    HelpRefueled {
+        ship: ShipId,
+        mass: Mass,
     },
     /// Груз выброшен за борт.
     Dumped {

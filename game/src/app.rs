@@ -213,6 +213,7 @@ impl App {
             | Command::Lighten { .. } => "Приказ отправлен",
             Command::Observe(_) => "Телескоп наводится",
             Command::Print(_) => "Принтер загудел",
+            Command::CallForHelp => "Сигнал подан",
             _ => "Сделано",
         };
         match self.game.execute(command) {

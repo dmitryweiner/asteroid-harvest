@@ -1,9 +1,12 @@
 //! Меню: что можно приказать. Меню пересобирается из свежих данных каждый кадр, хранится только выбор.
 
-use world::balance::{HARVESTER_HOLD, PENSION, PRINT_COST, SPECTRUM_RANGE, SURVEY_RANGE, price};
+use world::balance::{
+    HARVESTER_HOLD, PENSION, PRINT_COST, SOS_BREATH_DAYS, SOS_COST, SOS_WAIT, SPECTRUM_RANGE, SURVEY_RANGE,
+    price,
+};
 use world::{
-    Command, Depot, Destination, Good, Location, Look, Mass, Node, Order, Place, Point, Processor, Purchase,
-    RockId, RockKind, RockView, ShipId, ShipKind, ShipView, View,
+    Command, DAY, Depot, Destination, Good, Location, Look, Mass, Node, Order, Place, Point, Processor,
+    Purchase, RockId, RockKind, RockView, ShipId, ShipKind, ShipView, View,
 };
 
 use crate::format::*;
@@ -35,6 +38,7 @@ pub enum Page {
     Ceres,
     BuyGood(Good),
     SellGood,
+    Sos,
     Telescope,
     LookAt(RockId),
     Help,
@@ -247,6 +251,7 @@ pub fn build(page: &Page, game: &Game) -> Menu {
             }
             menu
         }
+        Page::Sos => sos_page(view),
         Page::Telescope => telescope_page(view),
         Page::LookAt(id) => {
             let mut menu = Menu::new(rock(*id));
@@ -413,6 +418,9 @@ fn ship_page(view: &View, one: &ShipView) -> Menu {
     menu.open("Поделиться зарядом…", Page::Charge(id));
     if report.task.is_some() {
         menu.add("Отменить приказ", Choice::Do(Command::Cancel { ship: id }));
+    }
+    if one.stranded && !one.home {
+        menu.say("Сам он отсюда не улетит, даже пустым. Выручит другой комбайн, вы сами или сосед: M, «Сигнал бедствия».");
     }
     if let Some(excess) = one.excess {
         menu.say(format!("С этим грузом он никуда не долетит: лишние {}.", mass_up(excess)));
@@ -583,6 +591,7 @@ fn module_page(view: &View) -> Menu {
     menu.open("Починить модуль…", Page::Repair(module.id));
     menu.open("Лететь…", Page::Fly(module.id));
     menu.open("Поделиться зарядом…", Page::Charge(module.id));
+    menu.open("Сигнал бедствия…", Page::Sos);
     if module.report.location == Location::At(Place::Ceres) {
         menu.open("Продать со склада…", Page::SellGood);
         menu.add("Забрать заказ", Choice::Do(Command::PickUp));
@@ -590,8 +599,38 @@ fn module_page(view: &View) -> Menu {
     menu
 }
 
+fn sos_page(view: &View) -> Menu {
+    let mut menu = Menu::new("Сигнал бедствия");
+    let wait = duration(SOS_WAIT);
+    if let Some(arrive) = view.help_at {
+        menu.say(format!("Сосед уже летит, будет через {}.", duration(arrive - view.time)));
+        menu.add("Ждать", Choice::Close);
+        return menu;
+    }
+    menu.say(format!("Соседи в беде не бросят и обязательно прилетят на помощь. Через {wait}."));
+    menu.say(format!(
+        "Привезут кислорода на {} и заправят застрявший комбайн, чтобы он пустым долетел домой.",
+        days(SOS_BREATH_DAYS)
+    ));
+    let terms = if view.money < SOS_COST {
+        "Таких денег у вас нет, поэтому запишут в долг: Церера будет удерживать половину с каждой продажи."
+    } else {
+        "Заплатить придётся сразу."
+    };
+    menu.say(format!("Стоит это {}. {terms}", money(SOS_COST)));
+    if view.breath_days * DAY < SOS_WAIT {
+        menu.say(format!("Кислорода у вас на {}. Сосед может не успеть.", days(view.breath_days)));
+    }
+    menu.add("Позвать на помощь", Choice::Do(Command::CallForHelp));
+    menu.add("Справлюсь сам", Choice::Close);
+    menu
+}
+
 fn ceres_page(view: &View) -> Menu {
     let mut menu = Menu::new("Церера");
+    if view.debt > 0 {
+        menu.say(format!("Долг за помощь: {}. С каждой продажи удержат половину.", money(view.debt)));
+    }
     let share = view.money * 100 / PENSION;
     menu.say(format!("У вас {}. До пенсии нужно {}, это {share}%.", money(view.money), money(PENSION)));
     let prices: Vec<String> = Good::ALL
@@ -639,7 +678,7 @@ pub fn symbol(rock: &RockView) -> char {
 }
 
 /// Пояснение к спискам астероидов.
-const ROCK_LIST: &str = "Ближние сверху. Справа – когда астероид видели: чем давнее, тем труднее его найти.";
+const ROCK_LIST: &str = "Ближние сверху. Справа – когда астероид видели: чем раньше, тем труднее его найти.";
 
 fn rock_line(view: &View, one: &RockView) -> String {
     let away = one.place.distance(view.module().place);
