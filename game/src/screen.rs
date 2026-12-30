@@ -1,13 +1,27 @@
 //! Рисование экрана.
 
 use ratatui::Frame;
-use ratatui::widgets::{Block, Paragraph, Wrap};
+use ratatui::buffer::Buffer;
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style, Stylize};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Clear, Paragraph, Widget, Wrap};
+use world::balance::{PENSION, REGION_RADIUS};
+use world::{Location, Look, Place, Point, RockKind, ShipKind, View};
+
+use crate::app::App;
+use crate::format::*;
+use crate::game::SPEEDS;
+use crate::journal::{Entry, Tone};
+use crate::menu;
 
 /// Наименьший терминал, в котором помещаются все панели.
 pub const MIN_WIDTH: u16 = 80;
 pub const MIN_HEIGHT: u16 = 24;
 
-pub fn draw(frame: &mut Frame) {
+const BORDER: Style = Style::new().fg(Color::DarkGray);
+
+pub fn draw(frame: &mut Frame, app: &App) {
     let area = frame.area();
     if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
         let text = format!(
@@ -17,28 +31,442 @@ pub fn draw(frame: &mut Frame) {
         frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: true }), area);
         return;
     }
-    frame.render_widget(Block::bordered().title(" Asteroid Harvest "), area);
+    let view = &app.game.view();
+    if app.over {
+        return draw_end(frame, area, view);
+    }
+    let [top, bottom] = Layout::vertical([Constraint::Fill(1), Constraint::Length(4)]).areas(area);
+    if app.big_map {
+        draw_map(frame, top, view, true);
+    } else {
+        let [left, right] = Layout::horizontal([Constraint::Fill(5), Constraint::Fill(3)]).areas(top);
+        let [journal, telescope] = Layout::vertical([Constraint::Fill(1), Constraint::Length(7)]).areas(left);
+        let [map, ships] = Layout::vertical([Constraint::Fill(1), Constraint::Length(8)]).areas(right);
+        draw_journal(frame, journal, app);
+        draw_telescope(frame, telescope, view);
+        draw_map(frame, map, view, false);
+        draw_ships(frame, ships, view);
+    }
+    draw_status(frame, bottom, app, view);
+    draw_menu(frame, top, app);
+}
+
+fn panel(title: impl Into<String>) -> Block<'static> {
+    let title: String = title.into();
+    Block::bordered().border_style(BORDER).title(Span::from(format!(" {title} ")).fg(Color::Gray))
+}
+
+// --- Журнал ---
+
+fn draw_journal(frame: &mut Frame, area: Rect, app: &App) {
+    let title = if app.scroll > 0 {
+        "Журнал, листаем назад (End – к последним)"
+    } else {
+        "Журнал"
+    };
+    let block = panel(title);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let entries = app.game.journal.entries();
+    let height = inner.height as usize;
+    let mut lines: Vec<Line> = Vec::new();
+    for entry in entries[..entries.len() - app.scroll.min(entries.len())].iter().rev() {
+        let mut block = entry_lines(entry, inner.width as usize);
+        block.append(&mut lines);
+        lines = block;
+        if lines.len() >= height {
+            break;
+        }
+    }
+    let extra = lines.len().saturating_sub(height);
+    frame.render_widget(Paragraph::new(lines.split_off(extra)), inner);
+}
+
+fn entry_lines(entry: &Entry, width: usize) -> Vec<Line<'static>> {
+    let time = format!("{:>3} {} ", day(entry.time), clock(entry.time));
+    let source = format!("{}: ", entry.source);
+    let color = match entry.tone {
+        Tone::Calm => Color::Gray,
+        Tone::Good => Color::Green,
+        Tone::Bad => Color::Yellow,
+        Tone::Deadly => Color::LightRed,
+    };
+    let indent = time.chars().count();
+    let rows = wrap(&entry.text, width.saturating_sub(indent), source.chars().count());
+    rows.into_iter()
+        .enumerate()
+        .map(|(row, text)| {
+            if row == 0 {
+                Line::from(vec![
+                    time.clone().fg(Color::DarkGray),
+                    source.clone().fg(Color::Cyan),
+                    text.fg(color),
+                ])
+            } else {
+                Line::from(vec![" ".repeat(indent).into(), text.fg(color)])
+            }
+        })
+        .collect()
+}
+
+/// Делит текст на строки по словам. В первой строке уже занято `used` знаков.
+fn wrap(text: &str, width: usize, used: usize) -> Vec<String> {
+    let mut rows = vec![String::new()];
+    let mut taken = used;
+    for word in text.split(' ') {
+        let length = word.chars().count();
+        let row = rows.last_mut().expect("хотя бы одна строка есть");
+        let gap = usize::from(!row.is_empty());
+        if taken + gap + length > width && (gap == 1 || taken > 0) {
+            rows.push(word.to_string());
+            taken = length;
+        } else {
+            if gap == 1 {
+                row.push(' ');
+            }
+            row.push_str(word);
+            taken += gap + length;
+        }
+    }
+    rows
+}
+
+// --- Карта ---
+
+/// Переводит место в мире в клетку экрана. Клетка вдвое выше своей ширины. Солнце внизу.
+struct Chart {
+    area: Rect,
+    center: Point,
+    /// Метров в одной строке.
+    row: i64,
+}
+
+impl Chart {
+    fn new(area: Rect, center: Point, radius: i64) -> Chart {
+        let by_height = 2 * radius / area.height.max(1) as i64;
+        let by_width = 4 * radius / area.width.max(1) as i64;
+        Chart { area, center, row: by_height.max(by_width).max(1) }
+    }
+
+    fn cell(&self, place: Point) -> Option<(u16, u16)> {
+        let column = (place.x - self.center.x).div_euclid(self.row / 2) + self.area.width as i64 / 2;
+        let line = self.area.height as i64 / 2 - (place.y - self.center.y).div_euclid(self.row);
+        let inside =
+            (0..self.area.width as i64).contains(&column) && (0..self.area.height as i64).contains(&line);
+        inside.then(|| (self.area.x + column as u16, self.area.y + line as u16))
+    }
+
+    fn put(&self, buffer: &mut Buffer, place: Point, symbol: char, color: Color) {
+        if let Some(cell) = self.cell(place).and_then(|cell| buffer.cell_mut(cell)) {
+            cell.set_char(symbol).set_fg(color);
+        }
+    }
+
+    /// Подпись справа от точки через пробел, если там пусто.
+    fn label(&self, buffer: &mut Buffer, place: Point, text: &str, color: Color) {
+        let Some((x, y)) = self.cell(place) else { return };
+        let width = text.chars().count() as u16;
+        let free = (x + 1..x + 3 + width)
+            .all(|x| x < self.area.right() && buffer.cell((x, y)).is_some_and(|cell| cell.symbol() == " "));
+        if free {
+            buffer.set_string(x + 2, y, text, Style::new().fg(color));
+        }
+    }
+}
+
+fn draw_map(frame: &mut Frame, area: Rect, view: &View, big: bool) {
+    let home = view.module().place;
+    let (center, radius) = if big { (Point::CERES, REGION_RADIUS) } else { (home, REGION_RADIUS / 5 * 2) };
+    let block = panel(format!("Карта, ±{}", distance(radius)));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let chart = Chart::new(inner, center, radius);
+    let buffer = frame.buffer_mut();
+
+    for ship in &view.ships {
+        if let Location::Flying(leg) = &ship.report.location {
+            for step in 0..=24 {
+                let along = |a: i64, b: i64| a + (b - a) / 24 * step;
+                let place = Point::new(along(ship.place.x, leg.to.x), along(ship.place.y, leg.to.y));
+                chart.put(buffer, place, '.', Color::DarkGray);
+            }
+        }
+    }
+    for rock in &view.rocks {
+        let color = match rock.chart.kind {
+            Some(RockKind::Metal) => Color::Yellow,
+            Some(RockKind::RichCarbon) => Color::Green,
+            Some(RockKind::Icy) => Color::Cyan,
+            None => Color::Gray,
+            Some(_) => Color::DarkGray,
+        };
+        chart.put(buffer, rock.place, menu::symbol(rock), color);
+    }
+    chart.put(buffer, Point::CERES, 'C', Color::LightMagenta);
+    for ship in view.ships.iter().rev() {
+        match ship.kind {
+            ShipKind::Module => chart.put(buffer, ship.place, '@', Color::White),
+            ShipKind::Harvester if ship.home => {}
+            ShipKind::Harvester => {
+                let color = if ship.in_touch { Color::White } else { Color::Yellow };
+                chart.put(buffer, ship.place, '<', color);
+            }
+        }
+    }
+    chart.label(buffer, home, "вы", Color::White);
+    chart.label(buffer, Point::CERES, "Церера", Color::LightMagenta);
+    if big {
+        for ship in view.harvesters().filter(|ship| !ship.home) {
+            chart.label(buffer, ship.place, &ship.name, Color::White);
+        }
+        for one in &view.rocks {
+            chart.label(buffer, one.place, &rock(one.chart.rock), Color::DarkGray);
+        }
+    }
+}
+
+// --- Корабли ---
+
+fn draw_ships(frame: &mut Frame, area: Rect, view: &View) {
+    let block = panel("Корабли");
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let lines: Vec<Line> = view
+        .ships
+        .iter()
+        .take(inner.height as usize)
+        .map(|one| {
+            let color = match () {
+                _ if !one.report.broken.is_empty() => Color::Yellow,
+                // О молчании журнал не напомнит, надо заметить самому.
+                _ if !one.in_touch => Color::DarkGray,
+                _ => Color::Gray,
+            };
+            Line::from(vec![format!("{:<8}", ship(one)).fg(Color::Cyan), menu::doing(view, one).fg(color)])
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+// --- Телескоп ---
+
+fn draw_telescope(frame: &mut Frame, area: Rect, view: &View) {
+    let block = panel("Телескоп");
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let [sky, data] = Layout::horizontal([Constraint::Fill(1), Constraint::Length(22)]).areas(inner);
+    draw_sky(frame.buffer_mut(), sky, view);
+    let lines = match &view.base.telescope {
+        None => vec![Line::from("Свободен"), Line::from("т – навести".fg(Color::DarkGray))],
+        Some(watch) => {
+            let band = match watch.look {
+                Look::Visible(_) | Look::Survey => "видимый",
+                Look::Spectrum(_) => "спектр",
+                Look::Thermal(_) => "тепловой",
+            };
+            vec![
+                Line::from(format!("Диапазон: {band}")),
+                Line::from(format!("Цель: {}", menu::look(view, watch.look))),
+                Line::from(format!("Ещё: {}", duration(watch.left))),
+            ]
+        }
+    };
+    frame.render_widget(Paragraph::new(lines).fg(Color::Gray), data);
+}
+
+/// Звёзды. Небо медленно поворачивается, за сутки на одну клетку.
+fn draw_sky(buffer: &mut Buffer, area: Rect, view: &View) {
+    let turn = view.time / world::DAY;
+    for y in 0..area.height {
+        for x in 0..area.width {
+            let star = scramble((x as i64 + turn) as u64, y as u64);
+            let (symbol, color) = match star % 100 {
+                0 | 1 => ('*', Color::Gray),
+                2..=6 => ('.', Color::DarkGray),
+                7 => ('\'', Color::DarkGray),
+                _ => continue,
+            };
+            if let Some(cell) = buffer.cell_mut((area.x + x, area.y + y)) {
+                cell.set_char(symbol).set_fg(color);
+            }
+        }
+    }
+    let Some(watch) = &view.base.telescope else { return };
+    let (picture, color) = match watch.look {
+        Look::Visible(_) => (["     ", " ▒▓░ ", "     "], Color::White),
+        Look::Spectrum(_) => (["     ", "▌▐║▌▐", "     "], Color::LightBlue),
+        Look::Thermal(_) => ([" ░░░ ", "░░▒░░", " ░░░ "], Color::Red),
+        Look::Survey => return,
+    };
+    let (left, top) = (area.x + (area.width.saturating_sub(5)) / 2, area.y + 1);
+    for (row, line) in picture.iter().enumerate() {
+        buffer.set_string(left, top + row as u16, line, Style::new().fg(color));
+    }
+}
+
+/// Случайное с виду, но всегда одинаковое число для клетки неба.
+fn scramble(x: u64, y: u64) -> u64 {
+    let mut value = x.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ y.wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
+    value ^= value >> 29;
+    value = value.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    value ^ (value >> 32)
+}
+
+// --- Строка состояния ---
+
+fn draw_status(frame: &mut Frame, area: Rect, app: &App, view: &View) {
+    let left = (PENSION - view.money).max(0);
+    let title = if left == 0 {
+        "На пенсию накоплено. Но кто тогда будет верифицировать?".to_string()
+    } else {
+        format!("До пенсии {}", money(left))
+    };
+    let mut block = panel(title);
+    if let Some(toast) = app.toast() {
+        block = block.title_bottom(Line::from(format!(" {toast} ")).fg(Color::LightYellow));
+    }
+    let speed =
+        if app.game.paused { "пауза".to_string() } else { format!("×{}", SPEEDS[app.game.speed]) };
+    let breath =
+        if view.breath_days > 999 { ">999 сут".into() } else { format!("{} сут", view.breath_days) };
+    let breath_color = match view.breath_days {
+        ..10 => Color::LightRed,
+        10..30 => Color::Yellow,
+        _ => Color::Gray,
+    };
+    let charge = menu::charge_percent(view.module());
+    let charge_color = if charge < 50 { Color::Yellow } else { Color::Gray };
+    let status = Line::from(vec![
+        format!("{speed:<6}").fg(Color::White).add_modifier(Modifier::BOLD),
+        format!(" Сутки {}, {} ", day(view.time), clock(view.time)).fg(Color::Gray),
+        format!(" Кислород {breath} ").fg(breath_color),
+        format!(" Заряд {charge}% ").fg(charge_color),
+        format!(" {}", money(view.money)).fg(Color::Gray),
+    ]);
+    let hints = if app.menus.is_empty() {
+        "П приказы  М модуль  Ц Церера  Т телескоп  К карта  1-5 время  ? помощь  Q"
+    } else {
+        "↑↓ выбрать   Enter дальше   Esc назад   Пробел пауза   1-5 скорость времени"
+    };
+    let text = vec![status, Line::from(hints.fg(Color::DarkGray))];
+    frame.render_widget(Paragraph::new(text).block(block), area);
+}
+
+// --- Меню ---
+
+fn draw_menu(frame: &mut Frame, area: Rect, app: &App) {
+    let Some((page, selected)) = app.menus.last() else { return };
+    let menu = menu::build(page, &app.game);
+    let width = 76.min(area.width);
+    let inner_width = width as usize - 4;
+    let text: Vec<String> = menu.text.iter().flat_map(|line| wrap(line, inner_width, 0)).collect();
+    let gap = usize::from(!text.is_empty() && !menu.items.is_empty());
+    let most = area.height as usize - 2;
+    let rows = menu.items.len().min(most.saturating_sub(text.len() + gap));
+    let height = (text.len() + gap + rows + 2).min(area.height as usize) as u16;
+    let popup =
+        Rect { x: area.x + (area.width - width) / 2, y: area.y + (area.height - height) / 2, width, height };
+    let selected = (*selected).min(menu.items.len().saturating_sub(1));
+    // Выбранная строка по возможности посередине.
+    let first = selected.saturating_sub(rows / 2).min(menu.items.len() - rows);
+    let mut lines: Vec<Line> = text.into_iter().map(|line| Line::from(format!(" {line}"))).collect();
+    lines.extend((0..gap).map(|_| Line::default()));
+    for (index, item) in menu.items.iter().enumerate().skip(first).take(rows) {
+        let label = format!(" {:<inner_width$} ", item.label);
+        lines.push(if index == selected {
+            Line::from(label.fg(Color::Black).bg(Color::Gray))
+        } else {
+            Line::from(label)
+        });
+    }
+    let mut block = panel(menu.title).border_style(Style::new().fg(Color::Gray));
+    if rows < menu.items.len() {
+        block = block
+            .title_bottom(Line::from(format!(" {} из {} ", selected + 1, menu.items.len())).right_aligned());
+    }
+    Clear.render(popup, frame.buffer_mut());
+    frame.render_widget(Paragraph::new(lines).block(block), popup);
+}
+
+// --- Конец ---
+
+fn draw_end(frame: &mut Frame, area: Rect, view: &View) {
+    let place = match view.module().report.location {
+        Location::At(Place::Rock(id)) => format!("у астероида {}", rock(id)),
+        Location::At(Place::Ceres) => "на Церере, что особенно обидно".into(),
+        Location::At(Place::Void(_)) => "в пустоте".into(),
+        Location::Flying(_) => "в пути".into(),
+    };
+    let lines = vec![
+        Line::from("Кислород кончился".fg(Color::LightRed)),
+        Line::default(),
+        Line::from(format!("Старатель прожил в Поясе {} и умер {place}.", duration(view.time))),
+        Line::from(format!("На пенсию накоплено {} из {}.", money(view.money), money(PENSION))),
+        Line::from("Соседи прилетят через неделю и поделят никель."),
+        Line::default(),
+        Line::from("Сохранение стёрто."),
+        Line::default(),
+        Line::from("Enter – начать заново, Q – выйти".fg(Color::DarkGray)),
+    ];
+    let height = lines.len() as u16;
+    let middle = Rect { y: area.y + (area.height - height) / 2, height, ..area };
+    frame.render_widget(Paragraph::new(lines).centered(), middle);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::Game;
+    use ratatui::crossterm::event::KeyCode;
     use ratatui::{Terminal, backend::TestBackend};
 
-    fn rendered(width: u16, height: u16) -> String {
+    fn rendered(app: &App, width: u16, height: u16) -> String {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-        terminal.draw(draw).unwrap();
+        terminal.draw(|frame| draw(frame, app)).unwrap();
         terminal.backend().to_string()
+    }
+
+    fn app() -> App {
+        App::new(Game::new(812))
     }
 
     #[test]
     fn small_terminal_asks_to_grow() {
-        let text = rendered(79, 24);
+        let text = rendered(&app(), 79, 24);
         assert!(text.contains("80×24"), "{text}");
     }
 
     #[test]
-    fn normal_terminal_shows_the_panel() {
-        assert!(rendered(80, 24).contains("Asteroid Harvest"));
+    fn smallest_screen_shows_everything() {
+        let text = rendered(&app(), 80, 24);
+        for part in
+            ["Журнал", "Карта", "Телескоп", "Корабли", "YOLO812", "До пенсии", "Кислород", "помощь", "@"]
+        {
+            assert!(text.contains(part), "нет «{part}»:\n{text}");
+        }
+    }
+
+    #[test]
+    fn long_menus_scroll_to_the_selected_line() {
+        let mut app = app();
+        app.press(KeyCode::Char('т'));
+        app.press(KeyCode::Up);
+        let text = rendered(&app, 80, 24);
+        assert!(text.contains("52 из 52"), "{text}");
+    }
+
+    #[test]
+    fn end_screen_mentions_pension() {
+        let mut app = app();
+        app.over = true;
+        assert!(rendered(&app, 80, 24).contains("Соседи прилетят через неделю"));
+    }
+
+    #[test]
+    fn wrapping_keeps_every_word() {
+        let text = "Кислорода на складе много, но почти весь он – часть горючего.";
+        let rows = wrap(text, 20, 8);
+        assert_eq!(rows.join(" "), text);
+        assert!(rows.iter().all(|row| row.chars().count() <= 20) && rows[0].chars().count() <= 12);
     }
 }
