@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::balance::*;
+use crate::charts::Watch;
 use crate::command::Refusal;
 use crate::goods::{Good, Node, Stock};
 use crate::news::News;
@@ -32,6 +33,7 @@ pub struct Printing {
 pub struct Base {
     pub processor: Processor,
     pub printing: Option<Printing>,
+    pub telescope: Option<Watch>,
     /// Переработчик включён, но сырьё кончилось, и об этом уже сказано.
     pub starved: bool,
     /// О каком остатке кислорода уже предупредили, сутки.
@@ -40,7 +42,13 @@ pub struct Base {
 
 impl Default for Base {
     fn default() -> Base {
-        Base { processor: Processor::Off, printing: None, starved: false, oxygen_alarm: i64::MAX }
+        Base {
+            processor: Processor::Off,
+            printing: None,
+            telescope: None,
+            starved: false,
+            oxygen_alarm: i64::MAX,
+        }
     }
 }
 

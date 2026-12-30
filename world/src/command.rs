@@ -4,9 +4,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::base::Processor;
 use crate::ceres::Purchase;
+use crate::charts::Look;
 use crate::goods::{Good, Node, Stock};
 use crate::news::News;
-use crate::orders::{Order, Task};
+use crate::orders::{Destination, Order, Task};
 use crate::ships::{Place, ShipId, ShipKind};
 use crate::units::Mass;
 use crate::world::{ProspectorId, World};
@@ -25,6 +26,8 @@ pub enum Command {
     Buy(Purchase),
     SetProcessor(Processor),
     Print(Node),
+    /// Навести телескоп. Прежнее наблюдение прерывается.
+    Observe(Look),
     /// Починить запчастью, которая есть рядом. Исправный узел тоже можно заменить, чтобы сбросить износ.
     Repair {
         ship: ShipId,
@@ -57,6 +60,8 @@ pub enum Command {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Refusal {
     UnknownShip,
+    UnknownRock,
+    TooFar,
     /// Этот корабль такого не умеет.
     WrongShip,
     NoMoney,
@@ -89,6 +94,9 @@ impl World {
                 if self.ships[index].kind == ShipKind::Module && !flies_only {
                     return Err(Refusal::WrongShip);
                 }
+                if let Order::Mine { rock, .. } | Order::Fly { to: Destination::Rock(rock) } = order {
+                    self.chart(owner, rock).ok_or(Refusal::UnknownRock)?;
+                }
                 self.radio(index, Some(Task::new(order, repeat)))
             }
             Command::Cancel { ship } => {
@@ -101,6 +109,7 @@ impl World {
                 Ok(())
             }
             Command::Print(node) => self.print(owner, node),
+            Command::Observe(look) => self.point_telescope(owner, look),
             Command::Repair { ship, node } => {
                 let index = self.own_ship(owner, ship)?;
                 if !self.in_touch(index) {

@@ -9,7 +9,7 @@ fn harvester_brings_nickel_to_ceres_in_the_estimated_time() {
     let nickel = Mass::tons(5);
     let job =
         Order::Mine { rock: metal_rock(&world), good: Good::Nickel, amount: nickel, deliver: Depot::Ceres };
-    let estimate = world.estimate(world.ships[YOLO].id, &job).unwrap();
+    let estimate = world.estimate(ME, world.ships[YOLO].id, &job).unwrap();
     let before = world.prospectors[0].money;
 
     order(&mut world, YOLO, job, false);

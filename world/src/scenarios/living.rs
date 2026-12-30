@@ -49,7 +49,7 @@ fn prospector_who_fills_the_harvester_to_the_brim_suffocates() {
     let ship = world.ships[YOLO].id;
     let rock = metal_rock(&world);
     let job = Order::Mine { rock, good: Good::Iron, amount: Mass::tons(20), deliver: Depot::Home };
-    assert!(world.estimate(ship, &job).unwrap().breath_days <= 60);
+    assert!(world.estimate(ME, ship, &job).unwrap().breath_days <= 60);
     world.execute(ME, Command::Refuel { ship, mass: Mass::tons(100) }).unwrap();
     run_until(&mut world, 1, |news| matches!(news, News::Suffocated));
 }
@@ -75,7 +75,7 @@ fn module_can_move_with_everything_it_has() {
     let mut world = world();
     let module = world.ships[MODULE].id;
     let to = Destination::Rock(metal_rock(&world));
-    let promised = world.estimate(module, &Order::Fly { to }).unwrap();
+    let promised = world.estimate(ME, module, &Order::Fly { to }).unwrap();
     order(&mut world, MODULE, Order::Fly { to }, false);
     run_until(&mut world, 10, |news| matches!(news, News::Done { .. }));
     assert!((world.time - promised.duration).abs() < MINUTE);

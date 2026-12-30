@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::balance::*;
 use crate::ceres::Warehouse;
+use crate::charts::Chart;
 use crate::dice::Dice;
 use crate::goods::{Good, Node};
 use crate::news::Event;
@@ -24,6 +25,8 @@ pub struct Prospector {
     pub module: ShipId,
     /// Оплаченные заказы, которые ждут на Церере.
     pub warehouse: Warehouse,
+    /// Каталог астероидов.
+    pub charts: Vec<Chart>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -54,6 +57,10 @@ impl World {
             let rock = Rock::scattered(id, 0, &mut world.dice);
             world.rocks.push(rock);
         }
+        world.hand_out_charts(ProspectorId(0));
+        for index in 0..world.ships.len() {
+            world.note_rock(index);
+        }
         world
     }
 
@@ -73,6 +80,7 @@ impl World {
             self.run_ship(index);
             if new_hour {
                 self.note_if_in_touch(index);
+                self.note_rock(index);
                 // Двигатель проверяют пробным пуском, перед самым вылетом.
                 for node in [Node::Panels, Node::Drill, Node::Processor, Node::Transmitter] {
                     self.test_node(index, node);
@@ -114,6 +122,7 @@ impl World {
             money: FIRST_MONEY,
             module: self.ships[module].id,
             warehouse: Warehouse::default(),
+            charts: Vec::new(),
         });
         // Первый комбайн зовут именно так. Если из букв сложилось слово, то это случайность.
         let name = if id.0 == 0 { "YOLO812".to_string() } else { self.new_name() };

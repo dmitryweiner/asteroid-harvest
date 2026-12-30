@@ -176,11 +176,15 @@ impl World {
                 return;
             }
             // С севшей батареей корабль всё равно прилетит: торможение автопилот ведёт сам. Это упрощение.
-            let place = leg.bound;
-            self.ships[index].location = Location::At(place);
-            self.report(index, News::Arrived { ship: self.ships[index].id, place });
+            let (place, aimed) = (leg.bound, leg.to);
+            if let Place::Rock(id) = place {
+                self.reach_rock(index, id, aimed);
+            } else {
+                self.ships[index].location = Location::At(place);
+                self.report(index, News::Arrived { ship: self.ships[index].id, place });
+            }
         }
-        if !self.ships[index].has_power() {
+        if !self.ships[index].has_power() || self.run_search(index) {
             return;
         }
         while let Some(step) = self.current_step(index) {
@@ -219,7 +223,7 @@ impl World {
         true
     }
 
-    fn fail(&mut self, index: usize, why: Failure) {
+    pub(crate) fn fail(&mut self, index: usize, why: Failure) {
         let id = self.ships[index].id;
         self.report(index, News::Failed { ship: id, why });
         self.stop_repeating(index);
@@ -356,11 +360,11 @@ impl World {
     }
 
     /// Где старатель рассчитывает застать это место в указанное время.
-    pub(crate) fn expected_position(&self, _owner: ProspectorId, place: Place, time: Time) -> Point {
+    pub(crate) fn expected_position(&self, owner: ProspectorId, place: Place, time: Time) -> Point {
         match place {
             Place::Ceres => Point::CERES,
             Place::Void(point) => point,
-            Place::Rock(id) => self.rock(id).map_or(Point::CERES, |rock| rock.position(time)),
+            Place::Rock(id) => self.chart(owner, id).map_or(Point::CERES, |chart| chart.expected(time)),
         }
     }
 
@@ -519,9 +523,12 @@ impl World {
         (hops, work)
     }
 
-    /// Прикидывает приказ, ничего не меняя.
-    pub fn estimate(&self, ship: ShipId, order: &Order) -> Option<Estimate> {
+    /// Прикидывает приказ, ничего не меняя. Без связи с кораблём прикидывать нечего.
+    pub fn estimate(&self, owner: ProspectorId, ship: ShipId, order: &Order) -> Option<Estimate> {
         let index = self.ship_index(ship)?;
+        if self.ships[index].owner != owner || !self.in_touch(index) {
+            return None;
+        }
         let ship = &self.ships[index];
         let task = Task::new(order.clone(), false);
         let (hops, work) = self.hops(index, &task);

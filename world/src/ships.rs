@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::balance::*;
 use crate::base::Base;
+use crate::charts::Search;
 use crate::flight::Leg;
 use crate::goods::{Parts, Stock};
 use crate::orders::Task;
@@ -58,6 +59,8 @@ pub struct Ship {
     pub nodes: [Wear; 5],
     /// Хозяйство, есть только у модуля.
     pub base: Option<Base>,
+    /// Поиск астероида, который оказался не там, где его ждали.
+    pub search: Option<Search>,
     /// Последний доклад, пока корабль был на связи.
     pub(crate) report: Option<Report>,
     /// Новый комбайн по прилёте представляется.
@@ -79,6 +82,7 @@ impl Ship {
             task: None,
             nodes: Default::default(),
             base: (kind == ShipKind::Module).then(Base::default),
+            search: None,
             report: None,
             stranger: false,
         };
@@ -95,6 +99,9 @@ impl Ship {
 
     /// Где корабль стоит или куда летит.
     pub(crate) fn bound(&self) -> Place {
+        if let Some(search) = &self.search {
+            return Place::Rock(search.rock);
+        }
         match &self.location {
             Location::At(place) => *place,
             Location::Flying(leg) => leg.bound,

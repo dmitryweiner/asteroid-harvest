@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ceres::Purchase;
 use crate::goods::{Good, Node, Stock};
+use crate::rocks::{RockId, RockKind};
 use crate::ships::{Place, Ship, ShipId, ShipKind};
 use crate::units::{Mass, Time};
 use crate::world::{ProspectorId, World};
@@ -23,6 +24,7 @@ pub enum Failure {
     BrokenDrill,
     /// Того, кого летели выручать, на месте нет.
     ShipNotFound,
+    RockNotFound,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -118,6 +120,29 @@ pub enum News {
         days: i64,
     },
     Suffocated,
+    /// Астероида на месте нет, корабль его ищет.
+    Searching {
+        ship: ShipId,
+        rock: RockId,
+    },
+    RockSeen {
+        rock: RockId,
+    },
+    SpectrumTaken {
+        rock: RockId,
+        kind: RockKind,
+    },
+    /// Камень ушёл из окрестностей Цереры.
+    RockGone {
+        rock: RockId,
+    },
+    HeatSeen {
+        ship: ShipId,
+        warm: bool,
+    },
+    Surveyed {
+        found: i64,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

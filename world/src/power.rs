@@ -30,6 +30,12 @@ impl World {
             spent += PRINTER_POWER;
             self.run_printer(index);
         }
+        if self.ships[index].has_power()
+            && self.ships[index].base.as_ref().is_some_and(|base| base.telescope.is_some())
+        {
+            spent += TELESCOPE_POWER;
+            self.run_telescope(index);
+        }
         let ship = &self.ships[index];
         if ship.kind == ShipKind::Module && ship.has_power() {
             // Переработчику достаётся то, что осталось от панелей. От батареи он не работает: её хватило бы на пять часов.

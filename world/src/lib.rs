@@ -6,6 +6,7 @@
 pub mod balance;
 mod base;
 mod ceres;
+mod charts;
 mod command;
 mod dice;
 mod flight;
@@ -17,11 +18,13 @@ mod reports;
 mod rocks;
 mod ships;
 mod units;
+mod view;
 mod wear;
 mod world;
 
 pub use base::{Base, Printing, Processor, breath_days};
 pub use ceres::{Purchase, Warehouse};
+pub use charts::{Chart, Look, Search, Watch};
 pub use command::{Command, Refusal};
 pub use flight::{Leg, travel_time};
 pub use goods::{Good, Node, Parts, Stock};
@@ -31,6 +34,7 @@ pub use reports::Report;
 pub use rocks::{Rock, RockId, RockKind};
 pub use ships::{Location, Place, Ship, ShipId, ShipKind};
 pub use units::{DAY, HOUR, MINUTE, Mass, Point, Time};
+pub use view::{RockView, ShipView, View};
 pub use wear::Wear;
 pub use world::{Prospector, ProspectorId, World};
 

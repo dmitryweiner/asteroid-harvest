@@ -2,7 +2,7 @@
 
 use crate::goods::{Good, Node};
 use crate::rocks::RockKind;
-use crate::units::{DAY, Mass, Time};
+use crate::units::{DAY, HOUR, Mass, Time};
 
 // --- Место действия ---
 
@@ -144,3 +144,29 @@ pub const fn node_life(node: Node) -> i64 {
         Node::Transmitter => 400,
     }
 }
+
+// --- Знание о мире ---
+
+/// Возраст записей в каталоге, с которым старатель начинает, сутки (от и до).
+pub const FIRST_CHART_AGE: (i64, i64) = (10, 200);
+/// Погрешность дрейфа, мм/с: в старом каталоге, после наблюдения в телескоп и после визита.
+pub const CATALOGUE_DRIFT_ERROR: i64 = 10_000;
+pub const TELESCOPE_DRIFT_ERROR: i64 = 3_000;
+/// Ближе этого корабль видит астероид сразу, м.
+pub const SEEN_AT_ONCE: i64 = 2_000_000;
+/// Такую ошибку в положении поиск снимает за сутки, м. Поправку к курсу считаем бесплатной: это упрощение.
+pub const SEARCH_PER_DAY: i64 = 20_000_000;
+/// Дальше этого камень с борта уже не найти, м.
+pub const SEARCH_LIMIT: i64 = 60_000_000;
+/// Столько корабль ищет, прежде чем сдаться.
+pub const SEARCH_PATIENCE: Time = 3 * DAY;
+
+pub const TELESCOPE_POWER: i64 = 1_000;
+pub const LOOK_VISIBLE: Time = 2 * HOUR;
+pub const LOOK_SPECTRUM: Time = 8 * HOUR;
+pub const LOOK_THERMAL: Time = 6 * HOUR;
+pub const LOOK_SURVEY: Time = 2 * DAY;
+/// Дальше этого спектр стометрового камня уже не разобрать, м.
+pub const SPECTRUM_RANGE: i64 = 1_500_000_000;
+/// На таком расстоянии обзор неба замечает незнакомый камень, м.
+pub const SURVEY_RANGE: i64 = 2_000_000_000;

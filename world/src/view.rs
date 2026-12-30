@@ -1,0 +1,109 @@
+//! Что видит старатель. Экран читает только это: сам мир ему не показывают.
+
+use crate::base::{Base, breath_days};
+use crate::ceres::Warehouse;
+use crate::charts::Chart;
+use crate::goods::Good;
+use crate::reports::Report;
+use crate::rocks::RockId;
+use crate::ships::{Location, Place, ShipId, ShipKind};
+use crate::units::{Point, Time};
+use crate::world::{ProspectorId, World};
+
+#[derive(Clone, Debug)]
+pub struct View {
+    pub time: Time,
+    pub alive: bool,
+    pub money: i64,
+    /// Есть ли у старателя связь.
+    pub radio: bool,
+    /// На сколько суток хватит кислорода.
+    pub breath_days: i64,
+    pub warehouse: Warehouse,
+    pub base: Base,
+    pub rocks: Vec<RockView>,
+    /// Первым идёт модуль.
+    pub ships: Vec<ShipView>,
+}
+
+#[derive(Clone, Debug)]
+pub struct RockView {
+    pub chart: Chart,
+    /// Где камень должен быть сейчас и насколько может оказаться в стороне, м.
+    pub place: Point,
+    pub radius: i64,
+}
+
+#[derive(Clone, Debug)]
+pub struct ShipView {
+    pub id: ShipId,
+    pub kind: ShipKind,
+    pub name: String,
+    pub in_touch: bool,
+    /// Стоит рядом с модулем.
+    pub home: bool,
+    /// Последнее, что известно. Если связь есть, то это «сейчас».
+    pub report: Report,
+    pub place: Point,
+}
+
+impl View {
+    pub fn module(&self) -> &ShipView {
+        &self.ships[0]
+    }
+
+    pub fn ship(&self, id: ShipId) -> Option<&ShipView> {
+        self.ships.iter().find(|ship| ship.id == id)
+    }
+
+    pub fn rock(&self, id: RockId) -> Option<&RockView> {
+        self.rocks.iter().find(|rock| rock.chart.rock == id)
+    }
+
+    pub fn harvesters(&self) -> impl Iterator<Item = &ShipView> {
+        self.ships.iter().filter(|ship| ship.kind == ShipKind::Harvester)
+    }
+}
+
+impl World {
+    pub fn view(&self, owner: ProspectorId) -> View {
+        let who = &self.prospectors[owner.0 as usize];
+        let home = &self.ships[self.module_index(owner)];
+        let rocks = who.charts.iter().map(|chart| RockView {
+            place: chart.expected(self.time),
+            radius: chart.radius(self.time),
+            chart: chart.clone(),
+        });
+        let ships = (0..self.ships.len()).filter(|index| self.ships[*index].owner == owner).map(|index| {
+            let ship = &self.ships[index];
+            let report = self.known(index);
+            let place = match &report.location {
+                Location::At(Place::Rock(id)) => self.expected_position(owner, Place::Rock(*id), self.time),
+                Location::At(place) => self.place_position(*place),
+                Location::Flying(leg) => leg.position(self.time),
+            };
+            ShipView {
+                id: ship.id,
+                kind: ship.kind,
+                name: ship.name.clone(),
+                in_touch: self.in_touch(index),
+                home: self.is_home(index),
+                report,
+                place,
+            }
+        });
+        let mut ships: Vec<ShipView> = ships.collect();
+        ships.sort_by_key(|ship| (ship.kind != ShipKind::Module, ship.id.0));
+        View {
+            time: self.time,
+            alive: who.alive,
+            money: who.money,
+            radio: self.has_radio(owner),
+            breath_days: breath_days(home.hold[Good::Oxygen]),
+            warehouse: who.warehouse.clone(),
+            base: home.base.clone().expect("у модуля есть хозяйство"),
+            rocks: rocks.collect(),
+            ships,
+        }
+    }
+}

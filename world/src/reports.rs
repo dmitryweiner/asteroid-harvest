@@ -2,10 +2,11 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::balance;
 use crate::goods::{Node, Parts, Stock};
 use crate::orders::Task;
 use crate::ships::{Location, Ship};
-use crate::units::{Mass, Time};
+use crate::units::{DAY, Mass, Time};
 use crate::world::World;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -19,6 +20,8 @@ pub struct Report {
     pub battery: i64,
     pub task: Option<Task>,
     pub broken: Vec<Node>,
+    /// Износ в процентах от срока службы, по порядку `Node::ALL`.
+    pub wear: [i64; 5],
 }
 
 impl Report {
@@ -31,6 +34,8 @@ impl Report {
             parts: ship.parts.clone(),
             battery: ship.battery,
             task: ship.task.clone(),
+            wear: Node::ALL
+                .map(|node| ship.nodes[node as usize].worked * 100 / (balance::node_life(node) * DAY)),
             broken: Node::ALL.into_iter().filter(|node| ship.has_node(*node) && !ship.works(*node)).collect(),
         }
     }

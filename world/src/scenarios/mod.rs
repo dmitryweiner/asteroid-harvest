@@ -1,5 +1,6 @@
 //! Сценарии: несколько правил сразу, как в настоящей игре.
 
+mod knowledge;
 mod living;
 mod trade;
 mod trips;
@@ -11,9 +12,14 @@ pub const ME: ProspectorId = ProspectorId(0);
 pub const MODULE: usize = 0;
 pub const YOLO: usize = 1;
 
-/// Мир с одним старателем и двумя кораблями: модуль и YOLO812.
+/// Мир с одним старателем и двумя кораблями: модуль и YOLO812. Каталог точный, чтобы не отвлекаться на поиски.
 pub fn world() -> World {
-    World::new(812)
+    let mut world = World::new(812);
+    for chart in &mut world.prospectors[0].charts {
+        let rock = world.rocks.iter().find(|rock| rock.id == chart.rock).unwrap();
+        (chart.place, chart.drift, chart.drift_error) = (rock.position(chart.seen), rock.drift_mm_s(), 0);
+    }
+    world
 }
 
 /// Крутит время, пока не случится нужная новость. Возвращает все новости до неё включительно.
