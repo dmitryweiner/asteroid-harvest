@@ -200,3 +200,14 @@ fn rock_under_the_ship_is_always_seen_right_now() {
     (0..2 * HOUR).for_each(|_| world.tick());
     assert_eq!(world.view(ME).rock(home).unwrap().chart.seen, left);
 }
+
+#[test]
+fn ship_is_exactly_where_its_rock_is() {
+    let mut world = World::new(812);
+    let home = home_rock(&world);
+    for _ in 0..2 * HOUR {
+        world.tick();
+        let view = world.view(ME);
+        assert_eq!(view.module().place, view.rock(home).unwrap().place, "{}", world.time);
+    }
+}

@@ -98,11 +98,18 @@ impl World {
             let chart = self.current_chart(owner, chart);
             RockView { place: chart.expected(self.time), radius: chart.radius(self.time), chart }
         });
+        let rocks: Vec<RockView> = rocks.collect();
         let ships = (0..self.ships.len()).filter(|index| self.ships[*index].owner == owner).map(|index| {
             let ship = &self.ships[index];
             let report = self.known(index);
             let place = match &report.location {
-                Location::At(Place::Rock(id)) => self.expected_position(owner, Place::Rock(*id), self.time),
+                // Из той же записи, что и сам камень, чтобы они не разъехались даже на метр.
+                Location::At(Place::Rock(id)) => {
+                    rocks.iter().find(|rock| rock.chart.rock == *id).map_or_else(
+                        || self.expected_position(owner, Place::Rock(*id), self.time),
+                        |rock| rock.place,
+                    )
+                }
                 Location::At(place) => self.place_position(*place),
                 Location::Flying(leg) => leg.position(self.time),
             };
@@ -130,7 +137,7 @@ impl World {
             breath_days: breath_days(home.hold[Good::Oxygen]),
             warehouse: who.warehouse.clone(),
             base: home.base.clone().expect("у модуля есть хозяйство"),
-            rocks: rocks.collect(),
+            rocks,
             ships,
             radar: self.radar(owner),
         }

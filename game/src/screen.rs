@@ -177,8 +177,10 @@ impl Chart {
     }
 
     fn cell(&self, place: Point) -> Option<(u16, u16)> {
-        let column = (place.x - self.center.x).div_euclid(self.row / 2) + self.area.width as i64 / 2;
-        let line = self.area.height as i64 / 2 - (place.y - self.center.y).div_euclid(self.row);
+        // Округляем до ближайшей клетки: иначе середина карты, где стоит модуль, приходится на границу.
+        let cells = |metres: i64, size: i64| (metres + size / 2).div_euclid(size);
+        let column = cells(place.x - self.center.x, (self.row / 2).max(1)) + self.area.width as i64 / 2;
+        let line = self.area.height as i64 / 2 - cells(place.y - self.center.y, self.row);
         let inside =
             (0..self.area.width as i64).contains(&column) && (0..self.area.height as i64).contains(&line);
         inside.then(|| (self.area.x + column as u16, self.area.y + line as u16))
@@ -493,6 +495,15 @@ mod tests {
             app.menus.push((menu::Page::HelpAbout(topic), 0));
             let text = rendered(&app, 80, 24);
             assert!(text.contains("Понятно"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_metre_does_not_move_anything_on_the_map() {
+        let center = Point::km(1_000_000, -300_000);
+        let chart = Chart::new(Rect::new(0, 0, 28, 11), center, 1_200_000_000);
+        for (x, y) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+            assert_eq!(chart.cell(Point::new(center.x + x, center.y + y)), chart.cell(center));
         }
     }
 
