@@ -414,8 +414,13 @@ fn ship_page(view: &View, one: &ShipView) -> Menu {
     if report.task.is_some() {
         menu.add("Отменить приказ", Choice::Do(Command::Cancel { ship: id }));
     }
+    if let Some(excess) = one.excess {
+        menu.say(format!("С этим грузом он никуда не долетит: лишние {}.", mass_up(excess)));
+        let label = format!("Выбросить лишнее, {}: на перелёт хватит", mass_up(excess));
+        menu.add(label, Choice::Do(Command::Lighten { ship: id }));
+    }
     if one.kind == ShipKind::Harvester && !report.hold.is_empty() {
-        menu.add("Выбросить груз за борт", Choice::Do(Command::Dump { ship: id }));
+        menu.add("Выбросить весь груз за борт", Choice::Do(Command::Dump { ship: id }));
     }
     menu
 }
@@ -515,6 +520,10 @@ fn confirm(game: &Game, view: &View, id: ShipId, order: &Order, repeat: bool) ->
             }
             if one.kind == ShipKind::Harvester && lacks_fuel(view, one, &estimate) {
                 menu.say("На всю дорогу горючего не хватит!");
+                if let Some(excess) = one.excess {
+                    let hint = "Сначала выбросьте лишнее, это есть в меню комбайна";
+                    menu.say(format!("{hint}: {}.", mass_up(excess)));
+                }
             }
         }
     }

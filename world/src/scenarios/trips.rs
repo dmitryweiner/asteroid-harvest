@@ -131,6 +131,55 @@ fn dead_battery_means_silence_and_no_work() {
     assert!(!world.is_digging(YOLO));
 }
 
+/// YOLO812 у чужого астероида с полным трюмом воды, как в первой партии автора.
+fn overloaded(propellant: Mass) -> World {
+    let mut world = world();
+    world.ships[YOLO].location = Location::At(Place::Rock(metal_rock(&world)));
+    world.ships[YOLO].hold[Good::Water] = Mass::tons(19);
+    world.ships[YOLO].hold[Good::Nickel] = Mass::tons(1);
+    world.ships[YOLO].propellant = propellant;
+    world
+}
+
+#[test]
+fn overloaded_harvester_tells_how_much_to_throw_out() {
+    let mut world = overloaded(Mass::kg(10_879));
+    let home = Order::Fly { to: Destination::Home };
+    order(&mut world, YOLO, home.clone(), false);
+    let events = run_until(&mut world, 1, |news| matches!(news, News::Failed { .. }));
+    let Some(News::Failed { why: Failure::Overloaded { excess }, .. }) =
+        events.last().map(|event| event.news.clone())
+    else {
+        panic!("{events:?}")
+    };
+    assert!((12_800..12_900).contains(&excess.whole_kg()), "{excess:?}");
+    assert_eq!(world.view(ME).ships[YOLO].excess, Some(excess));
+
+    let ship = world.ships[YOLO].id;
+    world.execute(ME, Command::Lighten { ship }).unwrap();
+    // Выбросил воду, а никель дороже.
+    assert_eq!(world.ships[YOLO].hold[Good::Water], Mass::tons(19) - excess);
+    assert_eq!(world.ships[YOLO].hold[Good::Nickel], Mass::tons(1));
+    assert_eq!(world.view(ME).ships[YOLO].excess, None);
+    assert_eq!(world.execute(ME, Command::Lighten { ship }), Err(Refusal::Nothing));
+    order(&mut world, YOLO, home, false);
+    run_until(&mut world, 10, |news| matches!(news, News::Done { .. }));
+    assert!(world.is_home(YOLO));
+}
+
+#[test]
+fn throwing_cargo_out_is_not_offered_when_it_does_not_help() {
+    // Даже пустому комбайну нужно около 5,8 т.
+    let mut world = overloaded(Mass::tons(5));
+    assert_eq!(world.view(ME).ships[YOLO].excess, None);
+    order(&mut world, YOLO, Order::Fly { to: Destination::Home }, false);
+    run_until(&mut world, 1, |news| matches!(news, News::Failed { why: Failure::NoFuel, .. }));
+    // А на Церере горючее проще купить.
+    let mut world = overloaded(Mass::tons(10));
+    world.ships[YOLO].location = Location::At(Place::Ceres);
+    assert_eq!(world.view(ME).ships[YOLO].excess, None);
+}
+
 #[test]
 fn foreign_ships_do_not_listen() {
     let mut world = world();

@@ -137,8 +137,14 @@ const JOKES: [(&str, &str); 47] = [
     ("Модуль", "За бортом минус сто. Форточку не открывать"),
 ];
 
-pub fn failure(why: Failure) -> &'static str {
-    match why {
+pub fn failure(why: Failure) -> String {
+    let text = match why {
+        Failure::Overloaded { excess } => {
+            return format!(
+                "С таким грузом горючего не хватит. Если выбросить {}, долечу. Пункт «Выбросить лишнее»",
+                mass_up(excess)
+            );
+        }
         Failure::NoFuel => "Горючего не хватает, никуда не лечу",
         Failure::NothingToMine => "Здесь этого нет. Просто камень",
         Failure::NobodyHome => "Прилетел домой, а дома нет",
@@ -148,7 +154,8 @@ pub fn failure(why: Failure) -> &'static str {
         Failure::BrokenDrill => "Бур не работает, копать нечем",
         Failure::ShipNotFound => "Выручать некого: здесь никого нет",
         Failure::RockNotFound => "Астероида нет ни здесь, ни рядом. Данные устарели",
-    }
+    };
+    text.into()
 }
 
 /// Почему команда не принята.
@@ -238,10 +245,14 @@ fn phrase(view: &View, time: Time, news: &News) -> (String, String, Tone) {
         News::Sold { good, mass, money: paid, .. } => {
             (ceres(), format!("Приняли {}, вам {}", amount(*good, *mass), money(*paid)), Good)
         }
+        News::Dumped { ship, cargo } => {
+            let list: Vec<String> = cargo.iter().map(|(good, mass)| amount(good, mass)).collect();
+            (from(*ship), format!("За бортом {}", list.join(", ")), Calm)
+        }
         News::Done { ship } if is_module(*ship) => (module(), "Приехали".into(), Calm),
         News::Done { ship } => (from(*ship), "Приказ выполнен, жду следующего".into(), Calm),
         News::CycleDone { ship } => (from(*ship), "Круг закончен, начинаю новый".into(), Calm),
-        News::Failed { ship, why } => (from(*ship), failure(*why).into(), Bad),
+        News::Failed { ship, why } => (from(*ship), failure(*why), Bad),
         News::RepeatStopped { ship } => (from(*ship), "Повторять задачу больше не буду".into(), Bad),
         News::BatteryDead { ship } if is_module(*ship) => {
             (module(), "Батарея села. Темно, радио молчит".into(), Deadly)

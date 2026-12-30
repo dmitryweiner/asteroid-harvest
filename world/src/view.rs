@@ -7,7 +7,7 @@ use crate::goods::Good;
 use crate::reports::Report;
 use crate::rocks::RockId;
 use crate::ships::{Location, Place, ShipId, ShipKind};
-use crate::units::{Point, Time};
+use crate::units::{Mass, Point, Time};
 use crate::world::{ProspectorId, World};
 
 #[derive(Clone, Debug)]
@@ -42,6 +42,8 @@ pub struct ShipView {
     pub in_touch: bool,
     /// Стоит рядом с модулем.
     pub home: bool,
+    /// Столько груза надо выбросить, чтобы хватило горючего на перелёт. `None` – не надо или без толку.
+    pub excess: Option<Mass>,
     /// Последнее, что известно. Если связь есть, то это «сейчас».
     pub report: Report,
     pub place: Point,
@@ -88,6 +90,7 @@ impl World {
                 name: ship.name.clone(),
                 in_touch: self.in_touch(index),
                 home: self.is_home(index),
+                excess: self.excess_cargo(index).filter(|_| self.in_touch(index)),
                 report,
                 place,
             }

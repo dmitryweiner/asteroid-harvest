@@ -31,6 +31,12 @@ pub fn mass(mass: Mass) -> String {
     if kg < 1000 { format!("{kg} кг") } else { format!("{} т", tenths(kg / 100)) }
 }
 
+/// Масса с округлением вверх: «выбросить 12,9 т» должно хватить.
+pub fn mass_up(value: Mass) -> String {
+    let step = if value.whole_kg() < 1000 { 1 } else { 100 };
+    mass(Mass::kg((value.whole_kg() / step + 1) * step))
+}
+
 pub fn distance(metres: i64) -> String {
     let km = metres / 1000;
     if km < 1000 {
@@ -173,6 +179,8 @@ mod tests {
         assert_eq!(mass(Mass::kg(350)), "350 кг");
         assert_eq!(mass(Mass::kg(12_440)), "12,4 т");
         assert_eq!(mass(Mass::tons(20)), "20 т");
+        assert_eq!(mass_up(Mass::kg(12_831)), "12,9 т");
+        assert_eq!(mass_up(Mass::kg(350)), "351 кг");
         assert_eq!(distance(412_600_000), "412 тыс. км");
         assert_eq!(distance(1_050_000_000), "1 млн км");
         assert_eq!(distance(1_150_000_000), "1,1 млн км");

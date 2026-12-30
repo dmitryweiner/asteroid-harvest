@@ -207,7 +207,10 @@ impl App {
 
     fn command(&mut self, command: Command) -> bool {
         let done = match &command {
-            Command::Order { .. } | Command::Cancel { .. } | Command::Dump { .. } => "Приказ отправлен",
+            Command::Order { .. }
+            | Command::Cancel { .. }
+            | Command::Dump { .. }
+            | Command::Lighten { .. } => "Приказ отправлен",
             Command::Observe(_) => "Телескоп наводится",
             Command::Print(_) => "Принтер загудел",
             _ => "Сделано",

@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
 """Запускает игру в псевдотерминале, нажимает клавиши и проверяет, что терминал остался цел.
 
-Запуск:  python3 scripts/pty_check.py [клавиши] [--size 80x24] [--dump файл] [--bin путь]
+Запуск:  python3 scripts/pty_check.py [клавиши] [--size 80x24] [--dump файл] [--bin путь] [--save файл]
 Пример:  python3 scripts/pty_check.py q
 В клавишах \\e – Esc, \\r – Enter, \\p – пауза в полсекунды. Сохранение лежит во временном каталоге,
 настоящее не трогается. --dump пишет сырой вывод игры: его можно показать эмулятору терминала (pyte).
 Код возврата 0, если игра вышла сама и терминал восстановлен.
 """
-import argparse, fcntl, os, pty, select, struct, subprocess, sys, tempfile, termios, time
+import argparse, fcntl, os, pty, select, shutil, struct, subprocess, sys, tempfile, termios, time
 
 args = argparse.ArgumentParser()
 args.add_argument("keys", nargs="?", default="q")
 args.add_argument("--size", default="80x24")
 args.add_argument("--dump")
 args.add_argument("--bin", default="target/debug/asteroid-harvest")
+args.add_argument("--save", help="начать с копии этого сохранения, сам файл не меняется")
 args = args.parse_args()
 
 width, height = map(int, args.size.split("x"))
@@ -32,6 +33,8 @@ def drain(seconds):
 
 
 with tempfile.TemporaryDirectory() as home:
+    if args.save:
+        shutil.copy(args.save, os.path.join(home, "save.json"))
     env = dict(os.environ, TERM="xterm-256color", ASTEROID_HARVEST_SAVE=os.path.join(home, "save.json"))
     game = subprocess.Popen([args.bin], stdin=slave, stdout=slave, stderr=slave, env=env, start_new_session=True)
     drain(1)

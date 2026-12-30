@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::base::Processor;
 use crate::ceres::Purchase;
 use crate::charts::Look;
-use crate::goods::{Good, Node, Stock};
+use crate::goods::{Good, Node};
 use crate::news::News;
 use crate::orders::{Destination, Order, Task};
 use crate::ships::{Place, ShipId, ShipKind};
@@ -43,8 +43,12 @@ pub enum Command {
         from: ShipId,
         to: ShipId,
     },
-    /// Выбросить груз комбайна за борт, чтобы хватило горючего.
+    /// Выбросить весь груз комбайна за борт.
     Dump {
+        ship: ShipId,
+    },
+    /// Выбросить столько груза, чтобы горючего в баках хватило на перелёт. Дешёвое – первым.
+    Lighten {
         ship: ShipId,
     },
     /// Продать со склада модуля, если модуль на Церере.
@@ -142,9 +146,19 @@ impl World {
                     return Err(Refusal::WrongShip);
                 }
                 if self.in_touch(index) {
-                    self.ships[index].hold = Stock::default();
-                    self.report(index, News::Accepted { ship });
+                    let cargo = std::mem::take(&mut self.ships[index].hold);
+                    self.report(index, News::Dumped { ship, cargo });
                 }
+                Ok(())
+            }
+            Command::Lighten { ship } => {
+                let index = self.own_ship(owner, ship)?;
+                if !self.in_touch(index) {
+                    return Ok(());
+                }
+                let excess = self.excess_cargo(index).ok_or(Refusal::Nothing)?;
+                let cargo = self.throw_out(index, excess);
+                self.report(index, News::Dumped { ship, cargo });
                 Ok(())
             }
             Command::Sell { good, mass } => {

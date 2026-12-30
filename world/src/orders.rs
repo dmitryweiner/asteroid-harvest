@@ -6,7 +6,7 @@ use crate::balance::*;
 use crate::base::breath_days;
 use crate::ceres::{cost_of, propellant_cents};
 use crate::flight::{Leg, burn_to_arrive_with, burn_when_leaving_with, intercept};
-use crate::goods::{Good, Node};
+use crate::goods::{Good, Node, Stock};
 use crate::news::{Failure, News};
 use crate::rocks::RockId;
 use crate::ships::{Location, Place, ShipId, ShipKind};
@@ -413,13 +413,45 @@ impl World {
         let ship = &mut self.ships[index];
         let burn = burn_when_leaving_with(ship.mass());
         if ship.propellant < burn {
-            return Err(Failure::NoFuel);
+            let excess = self.excess_cargo(index);
+            return Err(excess.map_or(Failure::NoFuel, |excess| Failure::Overloaded { excess }));
         }
         ship.propellant -= burn;
         if !enough {
             self.report(index, News::LowReturnFuel { ship: self.ships[index].id });
         }
         Ok(())
+    }
+
+    /// Сколько груза выбросить, чтобы хватило горючего на перелёт. Расход зависит от массы, а не от расстояния,
+    /// поэтому неважно, куда лететь. `None` – груз не мешает, не поможет и пустой трюм или горючее можно взять здесь.
+    pub(crate) fn excess_cargo(&self, index: usize) -> Option<Mass> {
+        let ship = &self.ships[index];
+        let place = ship.place()?;
+        if ship.kind == ShipKind::Module || place == Place::Ceres || self.is_home(index) {
+            return None;
+        }
+        let liftable = ship.propellant.part(1000 + BURN_PER_MILLE, BURN_PER_MILLE);
+        if ship.mass() <= liftable {
+            return None;
+        }
+        // Килограмм сверху – запас на округление.
+        let excess = ship.mass() - liftable + Mass::kg(1);
+        (excess <= ship.hold.total()).then_some(excess)
+    }
+
+    /// Выбрасывает груз, начиная с самого дешёвого. Возвращает выброшенное.
+    pub(crate) fn throw_out(&mut self, index: usize, excess: Mass) -> Stock {
+        let mut goods = Good::ALL;
+        goods.sort_by_key(|good| price(*good).sell);
+        let mut left = excess;
+        let mut thrown = Stock::default();
+        for good in goods {
+            let mass = self.ships[index].hold.take(good, left);
+            thrown[good] = mass;
+            left -= mass;
+        }
+        thrown
     }
 
     /// Доливает горючее там, где стоит комбайн: у модуля из запасов, на Церере за деньги.
@@ -562,14 +594,14 @@ impl World {
 }
 
 /// Сколько горючего можно смешать из запаса.
-pub(crate) fn propellant_in(stock: &crate::goods::Stock) -> Mass {
+pub(crate) fn propellant_in(stock: &Stock) -> Mass {
     let by_methane = stock[Good::Methane].part(PROPELLANT_PARTS, 1);
     let by_oxygen = stock[Good::Oxygen].part(PROPELLANT_PARTS, PROPELLANT_PARTS - 1);
     by_methane.min(by_oxygen)
 }
 
 /// Забирает горючее из запаса целиком или не трогает его.
-fn take_propellant(stock: &mut crate::goods::Stock, mass: Mass) -> bool {
+fn take_propellant(stock: &mut Stock, mass: Mass) -> bool {
     let methane = mass.part(1, PROPELLANT_PARTS);
     let oxygen = mass - methane;
     // Кислорода может не хватить на микрограмм из-за округления.

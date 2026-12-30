@@ -13,6 +13,10 @@ use crate::world::{ProspectorId, World};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Failure {
     NoFuel,
+    /// Горючего не хватает только из-за груза: если выбросить столько, комбайн долетит.
+    Overloaded {
+        excess: Mass,
+    },
     /// На астероиде нет того, за чем прилетели.
     NothingToMine,
     /// Модуля нет там, где его ждали.
@@ -80,6 +84,11 @@ pub enum News {
     Failed {
         ship: ShipId,
         why: Failure,
+    },
+    /// Груз выброшен за борт.
+    Dumped {
+        ship: ShipId,
+        cargo: Stock,
     },
     /// Повторяющаяся задача отменена.
     RepeatStopped {
