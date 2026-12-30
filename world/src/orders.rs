@@ -134,6 +134,8 @@ pub struct Estimate {
     pub duration: Time,
     /// Сколько горючего должно быть на борту при вылете, чтобы хватило и на обратный путь.
     pub fuel: Mass,
+    /// Сколько хватило бы, если сначала разгрузить трюм.
+    pub fuel_if_unloaded: Mass,
     /// Сколько из этого придётся долить из запасов модуля. Ноль, если комбайн не дома.
     pub from_home: Mass,
     /// На сколько суток дыхания хватит кислорода после вылета.
@@ -321,6 +323,13 @@ impl World {
         Progress::Going
     }
 
+    /// Выгружает всё на склад модуля. `false` – комбайн не дома или выгружать нечего.
+    pub(crate) fn unload_at_home(&mut self, index: usize) -> bool {
+        self.is_home(index)
+            && !self.ships[index].cargo_mass().is_zero()
+            && matches!(self.unload(index), Progress::Finished)
+    }
+
     fn unload(&mut self, index: usize) -> Progress {
         let id = self.ships[index].id;
         if self.ships[index].place() == Some(Place::Ceres) && !self.is_home(index) {
@@ -404,7 +413,7 @@ impl World {
             return take_propellant(stock, burn).then_some(()).ok_or(Failure::NoFuel);
         }
         let task = self.ships[index].task.clone().expect("без приказа никто никуда не летит");
-        let need = self.fuel_for(index, &task);
+        let need = self.fuel_for(index, &task, &self.ships[index].hold);
         let lack = (need - self.ships[index].propellant).or_zero();
         let still_lacks = if lack.is_zero() { lack } else { lack - self.refuel(index, lack, task.repeat) };
         // Меньше килограмма – это погрешность округления, а не нехватка.
@@ -493,11 +502,12 @@ impl World {
 
     /// Горючее, с которым надо вылететь сейчас, чтобы долететь до следующей заправки.
     /// Если заправки в конце приказа нет, сюда входит и обратный путь домой.
-    fn fuel_for(&self, index: usize, task: &Task) -> Mass {
+    /// `hold` – с каким грузом в трюме считать.
+    fn fuel_for(&self, index: usize, task: &Task, hold: &Stock) -> Mass {
         let ship = &self.ships[index];
         let depot = self.resolve(ship.owner, Destination::Home);
         let is_depot = |place: Place| place == Place::Ceres || place == depot;
-        let (mut hops, _) = self.hops(index, task);
+        let (mut hops, _) = self.hops(index, task, hold);
         if let Some(first) = hops.iter().position(|hop| is_depot(hop.to)) {
             hops.truncate(first + 1);
         } else if let Some(last) = hops.last() {
@@ -513,10 +523,10 @@ impl World {
     }
 
     /// Все перелёты, которые остались до конца приказа, и время работы после последнего из них.
-    fn hops(&self, index: usize, task: &Task) -> (Vec<Hop>, Time) {
+    fn hops(&self, index: usize, task: &Task, hold: &Stock) -> (Vec<Hop>, Time) {
         let ship = &self.ships[index];
         let mut at = ship.bound();
-        let mut cargo = ship.cargo_mass();
+        let mut cargo = hold.total() + ship.parts.mass();
         let mut work = 0;
         let mut hops = Vec::new();
         let mut number = task.step;
@@ -532,7 +542,7 @@ impl World {
                     }
                 }
                 Step::Dig { good, amount } => {
-                    let more = (amount - ship.hold[good]).or_zero().min(room);
+                    let more = (amount - hold[good]).or_zero().min(room);
                     let per_second = drill_per_day(good).per_second_of_day();
                     if !per_second.is_zero() {
                         work += more.times(per_second);
@@ -565,7 +575,7 @@ impl World {
         }
         let ship = &self.ships[index];
         let task = Task::new(order.clone(), false);
-        let (hops, work) = self.hops(index, &task);
+        let (hops, work) = self.hops(index, &task, &ship.hold);
         let mut place = Some(ship.bound());
         let (mut at, mut time) = match &ship.location {
             Location::At(_) => (self.ship_position(index), self.time),
@@ -579,9 +589,13 @@ impl World {
             place = Some(hop.to);
         }
         let fuel = match ship.kind {
-            ShipKind::Harvester => self.fuel_for(index, &task),
+            ShipKind::Harvester => self.fuel_for(index, &task, &ship.hold),
             ShipKind::Module if hops.is_empty() => Mass::ZERO,
             ShipKind::Module => burn_when_leaving_with(ship.mass()),
+        };
+        let fuel_if_unloaded = match ship.kind {
+            ShipKind::Harvester => self.fuel_for(index, &task, &Stock::default()),
+            ShipKind::Module => fuel,
         };
         let from_home = match ship.kind {
             ShipKind::Module => fuel,
@@ -591,12 +605,12 @@ impl World {
         let oxygen = self.ships[self.module_index(ship.owner)].hold[Good::Oxygen];
         let oxygen_burned = from_home.part(PROPELLANT_PARTS - 1, PROPELLANT_PARTS);
         let breath_days = breath_days((oxygen - oxygen_burned).or_zero());
-        Some(Estimate { duration: time - self.time + work, fuel, from_home, breath_days })
+        Some(Estimate { duration: time - self.time + work, fuel, fuel_if_unloaded, from_home, breath_days })
     }
 }
 
 /// Сколько горючего можно смешать из запаса.
-pub(crate) fn propellant_in(stock: &Stock) -> Mass {
+pub fn propellant_in(stock: &Stock) -> Mass {
     let by_methane = stock[Good::Methane].part(PROPELLANT_PARTS, 1);
     let by_oxygen = stock[Good::Oxygen].part(PROPELLANT_PARTS, PROPELLANT_PARTS - 1);
     by_methane.min(by_oxygen)

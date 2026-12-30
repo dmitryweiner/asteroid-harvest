@@ -23,14 +23,14 @@ mod view;
 mod wear;
 mod world;
 
-pub use base::{Base, Printing, Processor, breath_days};
+pub use base::{Base, Printing, Processor, breath_days, fuel_from_raw, fuel_per_day, raw_for_fuel};
 pub use ceres::{Purchase, Warehouse};
 pub use charts::{Chart, Look, Search, Watch};
 pub use command::{Command, Refusal};
 pub use flight::{Leg, travel_time};
 pub use goods::{Good, Node, Parts, Stock};
 pub use news::{Event, Failure, News};
-pub use orders::{Depot, Destination, Estimate, Order, Task};
+pub use orders::{Depot, Destination, Estimate, Order, Task, propellant_in};
 pub use reports::Report;
 pub use rocks::{Rock, RockId, RockKind};
 pub use ships::{Location, Place, Ship, ShipId, ShipKind};

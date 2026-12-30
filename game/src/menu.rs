@@ -7,7 +7,8 @@ use world::balance::{
 };
 use world::{
     Command, DAY, Depot, Destination, Good, Location, Look, Mass, Node, Order, Place, Point, Processor,
-    Purchase, RockId, RockKind, RockView, ShipId, ShipKind, ShipView, View,
+    Purchase, RockId, RockKind, RockView, ShipId, ShipKind, ShipView, View, fuel_from_raw, fuel_per_day,
+    propellant_in, raw_for_fuel,
 };
 
 use crate::format::*;
@@ -417,6 +418,9 @@ fn ship_page(view: &View, one: &ShipView) -> Menu {
     if one.kind == ShipKind::Harvester {
         menu.open("Заправить…", Page::Refuel(id));
     }
+    if one.kind == ShipKind::Harvester && one.home && !report.hold.is_empty() {
+        menu.add("Выгрузить на склад", Choice::Do(Command::Unload { ship: id }));
+    }
     menu.open("Починить…", Page::Repair(id));
     menu.open("Поделиться зарядом…", Page::Charge(id));
     if report.task.is_some() {
@@ -514,29 +518,21 @@ fn confirm(game: &Game, view: &View, id: ShipId, order: &Order, repeat: bool) ->
         None => menu.say("Корабль не отвечает. Приказ отправим, а услышит ли он, неизвестно."),
         Some(estimate) => {
             menu.say(format!("Займёт {}.", duration(estimate.duration)));
-            menu.say(format!(
-                "Горючего на вылет {}, в баках {}.",
-                mass(estimate.fuel),
-                mass(one.report.propellant)
-            ));
-            if !estimate.from_home.is_zero() {
-                menu.say(format!("Возьмёт со склада {}.", mass(estimate.from_home)));
-                let left = estimate.breath_days;
-                if left < 365 {
-                    menu.say(format!(
-                        "Прошу прощения, а вы долго ещё собираетесь дышать? Останется {}.",
-                        days(left)
-                    ));
-                }
+            for line in fuel_lines(view, one, &estimate) {
+                menu.say(line);
             }
-            if one.kind == ShipKind::Harvester && lacks_fuel(view, one, &estimate) {
-                menu.say("На всю дорогу горючего не хватит!");
-                if let Some(excess) = one.excess {
-                    let hint = "Сначала выбросьте лишнее, это есть в меню комбайна";
-                    menu.say(format!("{hint}: {}.", mass_up(excess)));
-                }
+            // Если горючего не хватает, разговор о кислороде преждевременный.
+            let left = estimate.breath_days;
+            if !estimate.from_home.is_zero() && lack(view, one, &estimate).is_zero() && left < 365 {
+                menu.say(format!(
+                    "Прошу прощения, а вы долго ещё собираетесь дышать? Останется {}.",
+                    days(left)
+                ));
             }
         }
+    }
+    if one.in_touch && task(one).is_some() {
+        menu.say("Новый приказ отменит тот, что он выполняет сейчас.");
     }
     if let Order::Mine { rock: id, .. } | Order::Fly { to: Destination::Rock(id) } = order
         && let Some(rock) = view.rock(*id)
@@ -550,16 +546,78 @@ fn confirm(game: &Game, view: &View, id: ShipId, order: &Order, repeat: bool) ->
     menu
 }
 
-fn lacks_fuel(view: &View, one: &ShipView, estimate: &world::Estimate) -> bool {
-    let hold = &view.module().report.hold;
-    if one.home {
-        let methane = estimate.from_home.part(1, 5);
-        methane > hold[Good::Methane] || estimate.from_home - methane > hold[Good::Oxygen]
+/// Сколько горючего не хватает на вылет с обратной дорогой.
+fn lack(view: &View, one: &ShipView, estimate: &world::Estimate) -> Mass {
+    let short = if one.home || one.kind == ShipKind::Module {
+        estimate.from_home - propellant_in(&view.module().report.hold)
+    } else if one.report.location == Location::At(Place::Ceres) {
+        // Там докупит.
+        Mass::ZERO
     } else {
-        let on_ceres = one.report.location == Location::At(Place::Ceres);
-        !on_ceres
-            && matches!(one.report.location, Location::At(_))
-            && estimate.fuel > one.report.propellant + Mass::kg(1)
+        estimate.fuel - one.report.propellant
+    };
+    // Меньше килограмма – погрешность округления.
+    if short < Mass::kg(1) { Mass::ZERO } else { short }
+}
+
+/// Хватает ли горючего, а если нет, то где его взять.
+fn fuel_lines(view: &View, one: &ShipView, estimate: &world::Estimate) -> Vec<String> {
+    if estimate.fuel.is_zero() {
+        return Vec::new();
+    }
+    let hold = &view.module().report.hold;
+    let ready = mass(propellant_in(hold));
+    let lack = lack(view, one, estimate);
+    let need = mass(estimate.fuel);
+    let in_tanks = mass(one.report.propellant);
+    let by_module = one.kind == ShipKind::Module;
+    let mut lines = Vec::new();
+    if by_module {
+        lines.push(format!("Горючего нужно {need}, на складе готово {ready}."));
+    } else if one.home && !estimate.from_home.is_zero() {
+        let from_home = mass(estimate.from_home);
+        lines.push(format!("Горючего нужно {need}: в баках {in_tanks}, ещё {from_home} возьмёт со склада."));
+        lines.push(format!("На складе готово {ready}."));
+    } else {
+        lines.push(format!("Горючего нужно {need}, в баках {in_tanks}."));
+    }
+    if lack.is_zero() {
+        return lines;
+    }
+    lines.push(format!("Не хватает {}!", mass_up(lack)));
+    if !one.report.hold.is_empty() && one.home {
+        lines.push(format!(
+            "В трюме {}, и всё это полетит с ним. Если сначала выгрузить, хватит {}.",
+            cargo(one),
+            mass(estimate.fuel_if_unloaded)
+        ));
+    }
+    if let Some(excess) = one.excess {
+        lines.push(format!("Выбросьте лишнее, это есть в меню комбайна: {}.", mass_up(excess)));
+    }
+    if by_module || one.home {
+        lines.push(how_to_make(view, lack));
+    }
+    lines
+}
+
+/// Как получить ещё столько горючего.
+fn how_to_make(view: &View, lack: Mass) -> String {
+    let hold = &view.module().report.hold;
+    if fuel_from_raw(hold) < lack {
+        let (water, hydrocarbons) = raw_for_fuel(lack);
+        let missing: Vec<String> = [(Good::Water, water), (Good::Hydrocarbons, hydrocarbons)]
+            .into_iter()
+            .filter(|(good, need)| hold[*good] < *need)
+            .map(|(good, need)| format!("{} {}", mass_up(need - hold[good]), genitive(good)))
+            .collect();
+        return format!("Чтобы его сделать, добудьте ещё {}.", missing.join(" и "));
+    }
+    let time = duration(lack.times(fuel_per_day().per_second_of_day()));
+    if view.base.processor == Processor::Fuel {
+        format!("Сырьё есть, переработчик сделает это за {time}.")
+    } else {
+        format!("Сырьё есть. Включите переработчик на горючее (M), он управится за {time}.")
     }
 }
 
@@ -573,6 +631,17 @@ fn module_page(view: &View) -> Menu {
     let module = view.module();
     let store: Vec<String> = module.report.hold.iter().map(|(good, mass)| amount(good, mass)).collect();
     menu.say(format!("Склад: {}.", store.join(", ")));
+    let hold = &module.report.hold;
+    let ready = mass(propellant_in(hold));
+    let raw = fuel_from_raw(hold);
+    let more = if raw < Mass::kg(1) {
+        let missing = if hold[Good::Water].is_zero() { Good::Water } else { Good::Hydrocarbons };
+        format!("Больше не сделать: нет {}", genitive(missing))
+    } else {
+        let time = duration(raw.times(fuel_per_day().per_second_of_day()));
+        format!("Из сырья выйдет ещё {}, это {time} работы", mass(raw))
+    };
+    menu.say(format!("Горючего готово {ready}. {more}."));
     let parts: Vec<String> = Node::ALL
         .into_iter()
         .filter(|part| module.report.parts.count(*part) > 0)
@@ -851,4 +920,63 @@ fn help_about(topic: usize) -> Menu {
     }
     menu.add("Понятно", Choice::Close);
     menu
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn text(page: &Page, game: &Game) -> String {
+        build(page, game).text.join("\n")
+    }
+
+    fn trip(game: &Game) -> Page {
+        let order = Order::Fly { to: Destination::Rock(game.view().rocks[1].chart.rock) };
+        Page::Confirm(game.view().ships[1].id, order, false)
+    }
+
+    #[test]
+    fn confirmation_explains_where_the_fuel_comes_from() {
+        let game = Game::new(812);
+        let text = text(&trip(&game), &game);
+        assert!(text.contains("ещё 15,5 т возьмёт со склада"), "{text}");
+        assert!(text.contains("На складе готово 40 т"), "{text}");
+        assert!(!text.contains("Не хватает"), "{text}");
+    }
+
+    #[test]
+    fn shortage_says_how_much_to_dig_and_what_the_cargo_costs() {
+        let mut game = Game::new(812);
+        let ship = game.view().ships[1].id;
+        // За четверо суток он накопает 16 т воды.
+        let rock = game.view().rocks[0].chart.rock;
+        let dig = Order::Mine { rock, good: Good::Water, amount: Mass::tons(20), deliver: Depot::Home };
+        game.execute(Command::Order { ship, order: dig, repeat: false }).unwrap();
+        game.speed = 4;
+        game.advance(Duration::from_secs(4 * 24));
+        let loaded = text(&trip(&game), &game);
+        for part in ["Не хватает", "Если сначала выгрузить, хватит 15,5 т", "добудьте ещё", "отменит"]
+        {
+            assert!(loaded.contains(part), "нет «{part}»:\n{loaded}");
+        }
+        game.execute(Command::Unload { ship }).unwrap();
+        assert!(!text(&trip(&game), &game).contains("Не хватает"));
+    }
+
+    #[test]
+    fn module_page_counts_ready_fuel() {
+        let mut game = Game::new(812);
+        let page = text(&Page::Module, &game);
+        assert!(page.contains("Горючего готово 40 т. Больше не сделать: нет воды."), "{page}");
+        let (ship, rock) = (game.view().ships[1].id, game.view().rocks[0].chart.rock);
+        for good in [Good::Water, Good::Hydrocarbons] {
+            let order = Order::Mine { rock, good, amount: Mass::tons(5), deliver: Depot::Home };
+            game.execute(Command::Order { ship, order, repeat: false }).unwrap();
+            game.speed = 4;
+            game.advance(Duration::from_secs(4 * 24));
+        }
+        let page = text(&Page::Module, &game);
+        assert!(page.contains("Из сырья выйдет ещё 5,5 т, это 4 сут"), "{page}");
+    }
 }

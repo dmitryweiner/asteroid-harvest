@@ -57,6 +57,23 @@ pub fn breath_days(oxygen: Mass) -> i64 {
     oxygen.times(BREATH_PER_DAY)
 }
 
+/// Сколько горючего выйдет из сырья на складе.
+pub fn fuel_from_raw(stock: &Stock) -> Mass {
+    let water = stock[Good::Water].min(stock[Good::Hydrocarbons].part(72, 12));
+    water.part(80, 72)
+}
+
+/// Сколько сырья нужно, чтобы сделать столько горючего: вода и углеводороды.
+pub fn raw_for_fuel(fuel: Mass) -> (Mass, Mass) {
+    (fuel.part(72, 80), fuel.part(12, 80))
+}
+
+/// Сколько горючего переработчик делает за сутки, если сырья вдоволь, а батарея полна.
+pub fn fuel_per_day() -> Mass {
+    let joules = (MODULE_PANELS - MODULE_LIVING) * crate::units::DAY;
+    Mass::kg(joules / JOULES_PER_KG_WATER).part(80, 72)
+}
+
 /// Перерабатывает сырьё на энергию не больше `joules`. Возвращает, сколько энергии ушло.
 fn process(stock: &mut Stock, mode: Processor, joules: i64) -> i64 {
     let kg = Mass::kg(1).as_micrograms() as i128;
@@ -198,6 +215,26 @@ mod tests {
         }
         let used = Mass::tons(5) - stock[Good::Water];
         assert!((1000..1100).contains(&used.whole_kg()), "{used:?}");
+    }
+
+    #[test]
+    fn fuel_forecast_matches_the_processor() {
+        let mut stock = Stock::default();
+        stock[Good::Water] = Mass::tons(6);
+        stock[Good::Hydrocarbons] = Mass::tons(30);
+        let promised = fuel_from_raw(&stock);
+        let (water, hydrocarbons) = raw_for_fuel(promised);
+        assert_eq!((water.whole_kg(), hydrocarbons.whole_kg()), (5999, 999));
+        for _ in 0..DAY {
+            process(&mut stock, Processor::Fuel, MODULE_PANELS - MODULE_LIVING);
+        }
+        let made = crate::orders::propellant_in(&stock);
+        assert!((made - fuel_per_day()).whole_kg().abs() <= 2, "{made:?}");
+        for _ in 0..6 * DAY {
+            process(&mut stock, Processor::Fuel, MODULE_PANELS - MODULE_LIVING);
+        }
+        let made = crate::orders::propellant_in(&stock);
+        assert!((made - promised).whole_kg().abs() <= 2, "{made:?} {promised:?}");
     }
 
     #[test]

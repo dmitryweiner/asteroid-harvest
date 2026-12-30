@@ -332,9 +332,9 @@ fn draw_telescope(frame: &mut Frame, inner: Rect, app: &App, view: &View) {
 fn draw_status(frame: &mut Frame, area: Rect, app: &App, view: &View) {
     let left = (PENSION - view.money + view.debt).max(0);
     let title = if left == 0 {
-        "На пенсию накоплено. Но кто тогда будет верифицировать?".to_string()
+        format!("Накоплено {}, на пенсию хватит. Но кто тогда будет верифицировать?", money(view.money))
     } else {
-        format!("До пенсии {}", money(left))
+        format!("Накоплено {}, до пенсии ещё {}", money(view.money), money(left))
     };
     let mut block = panel(title);
     if let Some(toast) = app.toast() {
@@ -356,7 +356,7 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &App, view: &View) {
         format!(" Сутки {}, {} ", day(view.time), clock(view.time)).fg(Color::Gray),
         format!(" Кислород {breath} ").fg(breath_color),
         format!(" Заряд {charge}% ").fg(charge_color),
-        format!(" {}", money(view.money)).fg(Color::Gray),
+        format!(" Горючее {} ", mass(world::propellant_in(&view.module().report.hold))).fg(Color::Gray),
     ]);
     let fold = if app.expanded { "свернуть" } else { "раскрыть" };
     let hints = if !app.menus.is_empty() {
@@ -469,7 +469,7 @@ mod tests {
     fn smallest_screen_shows_everything() {
         let text = rendered(&app(), 80, 24);
         for part in
-            ["Журнал", "Карта", "Телескоп", "Корабли", "YOLO812", "До пенсии", "Кислород", "R радар", "@"]
+            ["Журнал", "Карта", "Телескоп", "Корабли", "YOLO812", "до пенсии", "Кислород", "R радар", "@"]
         {
             assert!(text.contains(part), "нет «{part}»:\n{text}");
         }

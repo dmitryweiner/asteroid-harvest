@@ -45,6 +45,10 @@ pub enum Command {
         from: ShipId,
         to: ShipId,
     },
+    /// Выгрузить трюм комбайна на склад модуля, если он дома.
+    Unload {
+        ship: ShipId,
+    },
     /// Выбросить весь груз комбайна за борт.
     Dump {
         ship: ShipId,
@@ -157,6 +161,16 @@ impl World {
                     self.report(index, News::Dumped { ship, cargo });
                 }
                 Ok(())
+            }
+            Command::Unload { ship } => {
+                let index = self.own_ship(owner, ship)?;
+                if self.ships[index].kind == ShipKind::Module {
+                    return Err(Refusal::WrongShip);
+                }
+                if !self.is_home(index) {
+                    return Err(Refusal::NotTogether);
+                }
+                if self.unload_at_home(index) { Ok(()) } else { Err(Refusal::Nothing) }
             }
             Command::Lighten { ship } => {
                 let index = self.own_ship(owner, ship)?;

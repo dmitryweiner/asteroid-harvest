@@ -188,3 +188,22 @@ fn foreign_ships_do_not_listen() {
     let stranger = ProspectorId(1);
     assert_eq!(world.execute(stranger, Command::Cancel { ship }), Err(Refusal::UnknownShip));
 }
+
+#[test]
+fn cargo_in_the_hold_makes_the_trip_dearer_until_it_is_unloaded() {
+    let mut world = world();
+    let ship = world.ships[YOLO].id;
+    let fly = Order::Fly { to: Destination::Rock(metal_rock(&world)) };
+    let empty = world.estimate(ME, ship, &fly).unwrap();
+    assert_eq!(empty.fuel, empty.fuel_if_unloaded);
+    assert_eq!(world.execute(ME, Command::Unload { ship }), Err(Refusal::Nothing));
+
+    world.ships[YOLO].hold[Good::Water] = Mass::tons(9);
+    let loaded = world.estimate(ME, ship, &fly).unwrap();
+    assert!(loaded.fuel > empty.fuel.part(2, 1), "{loaded:?}");
+    assert_eq!(loaded.fuel_if_unloaded, empty.fuel);
+
+    world.execute(ME, Command::Unload { ship }).unwrap();
+    assert_eq!(world.ships[MODULE].hold[Good::Water], Mass::tons(9));
+    assert_eq!(world.estimate(ME, ship, &fly).unwrap().fuel, empty.fuel);
+}
