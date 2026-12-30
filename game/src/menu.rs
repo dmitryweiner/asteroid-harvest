@@ -90,7 +90,7 @@ pub fn build(page: &Page, game: &Game) -> Menu {
         Page::Ship(id) => with_ship(view, *id, |ship| ship_page(view, ship)),
         Page::MineRock(ship) => {
             let mut menu = Menu::new("Где добывать");
-            menu.say("Ближние сверху. Чем старше данные, тем труднее будет найти астероид.");
+            menu.say(ROCK_LIST);
             for rock in rocks_by_distance(view) {
                 menu.open(rock_line(view, rock), Page::MineGood(*ship, rock.chart.rock));
             }
@@ -190,6 +190,7 @@ pub fn build(page: &Page, game: &Game) -> Menu {
         Page::Fly(ship) => with_ship(view, *ship, |ship| fly_page(view, ship)),
         Page::FlyRock(ship) => {
             let mut menu = Menu::new("К какому астероиду лететь");
+            menu.say(ROCK_LIST);
             for rock in rocks_by_distance(view) {
                 let to = Destination::Rock(rock.chart.rock);
                 menu.open(rock_line(view, rock), Page::Confirm(*ship, Order::Fly { to }, false));
@@ -628,15 +629,24 @@ pub fn symbol(rock: &RockView) -> char {
     }
 }
 
+/// Пояснение к спискам астероидов.
+const ROCK_LIST: &str = "Ближние сверху. Справа – когда астероид видели: чем давнее, тем труднее его найти.";
+
 fn rock_line(view: &View, one: &RockView) -> String {
     let away = one.place.distance(view.module().place);
+    let age = view.time - one.chart.seen;
+    // Камень, у которого стоит корабль, отмечают раз в час.
+    let seen = if age <= world::HOUR {
+        "сейчас".into()
+    } else {
+        format!("{} назад", short_duration(age))
+    };
     format!(
-        "{} {}  {:<17} {:>12}, данным {}",
+        "{} {}  {:<17} {:>12}   {seen}",
         symbol(one),
         rock(one.chart.rock),
         rock_kind(one.chart.kind),
         if away < 1000 { "дом".into() } else { distance(away) },
-        short_duration(view.time - one.chart.seen),
     )
 }
 
@@ -693,6 +703,7 @@ fn telescope_page(view: &View) -> Menu {
     if let Some(watch) = &view.base.telescope {
         menu.say(format!("Сейчас: {}, ещё {}.", look(view, watch.look), duration(watch.left)));
     }
+    menu.say(ROCK_LIST);
     let survey = format!("Обзор неба: новые камни не дальше {} (2 сут)", distance(SURVEY_RANGE));
     menu.add(survey, Choice::Do(Command::Observe(Look::Survey)));
     for one in view.harvesters() {

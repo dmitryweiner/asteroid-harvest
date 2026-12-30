@@ -547,6 +547,14 @@ mod tests {
     }
 
     #[test]
+    fn rock_list_tells_when_the_rock_was_seen() {
+        let mut app = app();
+        app.press(KeyCode::Char('t'));
+        let text = rendered(&app, 80, 24);
+        assert!(text.contains("дом   сейчас") && text.contains("сут назад"), "{text}");
+    }
+
+    #[test]
     fn every_window_expands() {
         let mut app = app();
         app.press(KeyCode::Enter);
