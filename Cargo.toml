@@ -1,0 +1,16 @@
+[workspace]
+members = ["world", "game"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+# Мир считает миллионы тактов, без оптимизации тесты с ботом идут минуты.
+[profile.dev.package.asteroid-harvest-world]
+opt-level = 2
+
+[profile.test]
+opt-level = 2

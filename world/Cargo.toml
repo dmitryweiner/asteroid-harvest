@@ -1,0 +1,16 @@
+[package]
+name = "asteroid-harvest-world"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "world"
+
+[dependencies]
+rand_chacha = { version = "0.10.1", features = ["serde"] }
+serde = { version = "1.0.230", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1.0.157"
