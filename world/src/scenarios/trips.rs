@@ -47,7 +47,7 @@ fn departure_burns_fuel_from_the_store_and_leaves_enough_for_the_way_back() {
     assert_eq!((methane.part(5, 1) - taken).whole_kg(), 0);
 
     run_until(&mut world, 30, |news| matches!(news, News::Done { .. }));
-    assert_eq!(world.ships[MODULE].hold[Good::Iron], Mass::tons(20));
+    assert_eq!(world.ships[MODULE].hold[Good::Iron] - before[Good::Iron], Mass::tons(20));
     assert!(world.ships[YOLO].propellant < Mass::kg(1));
 }
 
@@ -135,6 +135,7 @@ fn dead_battery_means_silence_and_no_work() {
 fn foreign_ships_do_not_listen() {
     let mut world = world();
     let ship = world.ships[YOLO].id;
+    world.settle();
     let stranger = ProspectorId(1);
     assert_eq!(world.execute(stranger, Command::Cancel { ship }), Err(Refusal::UnknownShip));
 }

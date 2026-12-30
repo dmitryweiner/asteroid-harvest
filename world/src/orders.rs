@@ -3,9 +3,10 @@
 use serde::{Deserialize, Serialize};
 
 use crate::balance::*;
+use crate::base::breath_days;
 use crate::ceres::{cost_of, propellant_cents};
 use crate::flight::{Leg, burn_to_arrive_with, burn_when_leaving_with, intercept};
-use crate::goods::Good;
+use crate::goods::{Good, Node};
 use crate::news::{Failure, News};
 use crate::rocks::RockId;
 use crate::ships::{Location, Place, ShipId, ShipKind};
@@ -18,6 +19,8 @@ pub enum Destination {
     /// Туда, где модуль стоит или куда летит.
     Home,
     Rock(RockId),
+    /// Туда, где корабль в последний раз выходил на связь.
+    Ship(ShipId),
     Point(Point),
 }
 
@@ -55,6 +58,12 @@ pub enum Order {
     },
     /// Привезти с Цереры то, что куплено.
     Collect,
+    /// Выручить застрявшего: взять дома запчасть, слетать, починить, зарядить, отдать горючее и вернуться.
+    Rescue {
+        ship: ShipId,
+        part: Option<Node>,
+        fuel: Mass,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -64,29 +73,41 @@ enum Step {
     Load { good: Good, amount: Mass },
     LoadPurchases,
     Unload,
+    TakePart(Option<Node>),
+    Help { ship: ShipId, part: Option<Node>, fuel: Mass },
 }
 
 impl Order {
     fn step(&self, number: usize) -> Option<Step> {
-        let steps: [Option<Step>; 4] = match *self {
-            Order::Fly { to } => [Some(Step::Go(to)), None, None, None],
+        let steps: [Option<Step>; 5] = match *self {
+            Order::Fly { to } => [Some(Step::Go(to)), None, None, None, None],
             Order::Mine { rock, good, amount, deliver } => [
                 Some(Step::Go(Destination::Rock(rock))),
                 Some(Step::Dig { good, amount }),
                 Some(Step::Go(deliver.into())),
                 Some(Step::Unload),
+                None,
             ],
             Order::Haul { good, amount } => [
                 Some(Step::Go(Destination::Home)),
                 Some(Step::Load { good, amount }),
                 Some(Step::Go(Destination::Ceres)),
                 Some(Step::Unload),
+                None,
             ],
             Order::Collect => [
                 Some(Step::Go(Destination::Ceres)),
                 Some(Step::LoadPurchases),
                 Some(Step::Go(Destination::Home)),
                 Some(Step::Unload),
+                None,
+            ],
+            Order::Rescue { ship, part, fuel } => [
+                Some(Step::Go(Destination::Home)),
+                Some(Step::TakePart(part)),
+                Some(Step::Go(Destination::Ship(ship))),
+                Some(Step::Help { ship, part, fuel }),
+                Some(Step::Go(Destination::Home)),
             ],
         };
         steps.get(number).copied().flatten()
@@ -115,11 +136,15 @@ pub struct Estimate {
     pub fuel: Mass,
     /// Сколько из этого придётся долить из запасов модуля. Ноль, если комбайн не дома.
     pub from_home: Mass,
+    /// На сколько суток дыхания хватит кислорода после вылета.
+    pub breath_days: i64,
 }
 
 /// Один будущий перелёт: с каким грузом и куда. Перед вылетом комбайн `work` секунд работает на месте.
 struct Hop {
     work: Time,
+    /// Горючее, которое по прилёте отдадут застрявшему.
+    gift: Mass,
     cargo: Mass,
     to: Place,
 }
@@ -147,6 +172,7 @@ impl World {
     pub(crate) fn run_ship(&mut self, index: usize) {
         if let Location::Flying(leg) = &self.ships[index].location {
             if self.time < leg.arrive {
+                self.ships[index].wear_out(Node::Engine);
                 return;
             }
             // С севшей батареей корабль всё равно прилетит: торможение автопилот ведёт сам. Это упрощение.
@@ -238,12 +264,34 @@ impl World {
                 Progress::Finished
             }
             Step::Unload => self.unload(index),
+            Step::TakePart(part) => {
+                let home = self.module_index(self.ships[index].owner);
+                match part {
+                    None => Progress::Finished,
+                    Some(_) if !self.is_home(index) => Progress::Failed(Failure::NobodyHome),
+                    Some(node) if self.ships[home].parts.take(node) => {
+                        self.ships[index].parts.add(node);
+                        Progress::Finished
+                    }
+                    Some(_) => Progress::Failed(Failure::NoPart),
+                }
+            }
+            Step::Help { ship, part, fuel } => {
+                if self.help(index, ship, part, fuel) {
+                    Progress::Finished
+                } else {
+                    Progress::Failed(Failure::ShipNotFound)
+                }
+            }
         }
     }
 
     fn dig(&mut self, index: usize, good: Good, amount: Mass) -> Progress {
         let ship = &mut self.ships[index];
         let id = ship.id;
+        if !ship.works(Node::Drill) {
+            return Progress::Failed(Failure::BrokenDrill);
+        }
         let Location::At(Place::Rock(rock)) = ship.location else {
             return Progress::Failed(Failure::NothingToMine);
         };
@@ -298,6 +346,11 @@ impl World {
             Destination::Ceres => Place::Ceres,
             Destination::Home => self.ships[self.module_index(owner)].bound(),
             Destination::Rock(id) => Place::Rock(id),
+            Destination::Ship(id) => match self.ship_index(id).map(|index| self.known(index).location) {
+                Some(Location::At(place)) => place,
+                Some(Location::Flying(leg)) => leg.bound,
+                None => Place::Ceres,
+            },
             Destination::Point(point) => Place::Void(point),
         }
     }
@@ -317,15 +370,23 @@ impl World {
         if self.ships[index].place() == Some(place) {
             return Progress::Finished;
         }
-        match self.burn_for_departure(index) {
-            Ok(()) => {}
-            Err(why) => return Progress::Failed(why),
+        self.test_node(index, Node::Engine);
+        if !self.ships[index].works(Node::Engine) {
+            return Progress::Failed(Failure::BrokenEngine);
         }
+        if let Err(why) = self.burn_for_departure(index) {
+            return Progress::Failed(why);
+        }
+        // Вылет из дома старатель видит в иллюминатор, даже если передатчик молчит.
+        let seen = self.in_touch(index);
         let from = self.ship_position(index);
         let (to, arrive) = intercept(from, self.time, |time| self.expected_position(owner, place, time));
         let leg = Leg { from, to, bound: place, depart: self.time, arrive };
         self.ships[index].location = Location::Flying(leg);
-        self.report(index, News::Departed { ship: self.ships[index].id, to: place, arrive });
+        if seen {
+            self.tell(owner, News::Departed { ship: self.ships[index].id, to: place, arrive });
+            self.note(index);
+        }
         Progress::Going
     }
 
@@ -403,12 +464,12 @@ impl World {
             hops.truncate(first + 1);
         } else if let Some(last) = hops.last() {
             let cargo = last.cargo;
-            hops.push(Hop { work: 0, cargo, to: depot });
+            hops.push(Hop { work: 0, gift: Mass::ZERO, cargo, to: depot });
         }
-        let need = hops
-            .iter()
-            .rev()
-            .fold(Mass::ZERO, |left, hop| left + burn_to_arrive_with(ship.dry_mass() + hop.cargo + left));
+        let need = hops.iter().rev().fold(Mass::ZERO, |left, hop| {
+            let left = left + hop.gift;
+            left + burn_to_arrive_with(ship.dry_mass() + hop.cargo + left)
+        });
         // Грамм сверху, чтобы округление не оставило комбайн у обочины.
         if hops.is_empty() { need } else { need + Mass::grams(1) }
     }
@@ -427,7 +488,8 @@ impl World {
                 Step::Go(to) => {
                     let place = self.resolve(ship.owner, to);
                     if place != at {
-                        hops.push(Hop { work: std::mem::take(&mut work), cargo, to: place });
+                        let work = std::mem::take(&mut work);
+                        hops.push(Hop { work, gift: Mass::ZERO, cargo, to: place });
                         at = place;
                     }
                 }
@@ -444,6 +506,13 @@ impl World {
                     cargo += self.prospectors[ship.owner.0 as usize].warehouse.mass().min(room);
                 }
                 Step::Unload => cargo = Mass::ZERO,
+                Step::TakePart(part) => cargo += part.map_or(Mass::ZERO, |_| PART_MASS),
+                Step::Help { part, fuel, .. } => {
+                    cargo = (cargo - part.map_or(Mass::ZERO, |_| PART_MASS)).or_zero();
+                    if let Some(hop) = hops.last_mut() {
+                        hop.gift = fuel;
+                    }
+                }
             }
             number += 1;
         }
@@ -478,7 +547,10 @@ impl World {
             ShipKind::Harvester if self.is_home(index) => (fuel - ship.propellant).or_zero(),
             ShipKind::Harvester => Mass::ZERO,
         };
-        Some(Estimate { duration: time - self.time + work, fuel, from_home })
+        let oxygen = self.ships[self.module_index(ship.owner)].hold[Good::Oxygen];
+        let oxygen_burned = from_home.part(PROPELLANT_PARTS - 1, PROPELLANT_PARTS);
+        let breath_days = breath_days((oxygen - oxygen_burned).or_zero());
+        Some(Estimate { duration: time - self.time + work, fuel, from_home, breath_days })
     }
 }
 

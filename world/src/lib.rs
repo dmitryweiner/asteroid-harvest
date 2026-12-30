@@ -4,6 +4,7 @@
 //! Одинаковые начальное число и команды дают одинаковый мир.
 
 pub mod balance;
+mod base;
 mod ceres;
 mod command;
 mod dice;
@@ -12,20 +13,25 @@ mod goods;
 mod news;
 mod orders;
 mod power;
+mod reports;
 mod rocks;
 mod ships;
 mod units;
+mod wear;
 mod world;
 
-pub use ceres::Purchase;
+pub use base::{Base, Printing, Processor, breath_days};
+pub use ceres::{Purchase, Warehouse};
 pub use command::{Command, Refusal};
 pub use flight::{Leg, travel_time};
 pub use goods::{Good, Node, Parts, Stock};
 pub use news::{Event, Failure, News};
 pub use orders::{Depot, Destination, Estimate, Order, Task};
+pub use reports::Report;
 pub use rocks::{Rock, RockId, RockKind};
 pub use ships::{Location, Place, Ship, ShipId, ShipKind};
 pub use units::{DAY, HOUR, MINUTE, Mass, Point, Time};
+pub use wear::Wear;
 pub use world::{Prospector, ProspectorId, World};
 
 #[cfg(test)]

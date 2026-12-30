@@ -3,8 +3,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::ceres::Purchase;
-use crate::goods::{Good, Stock};
-use crate::ships::{Place, ShipId};
+use crate::goods::{Good, Node, Stock};
+use crate::ships::{Place, Ship, ShipId, ShipKind};
 use crate::units::{Mass, Time};
 use crate::world::{ProspectorId, World};
 
@@ -18,6 +18,11 @@ pub enum Failure {
     NobodyHome,
     /// Нечего грузить.
     NothingToLoad,
+    NoPart,
+    BrokenEngine,
+    BrokenDrill,
+    /// Того, кого летели выручать, на месте нет.
+    ShipNotFound,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -88,6 +93,31 @@ pub enum News {
     Introduced {
         ship: ShipId,
     },
+    /// Сломался узел. О передатчике такой новости не бывает.
+    Broken {
+        ship: ShipId,
+        node: Node,
+    },
+    Repaired {
+        ship: ShipId,
+        node: Node,
+    },
+    Charged {
+        ship: ShipId,
+    },
+    Helped {
+        ship: ShipId,
+        target: ShipId,
+    },
+    Printed {
+        node: Node,
+    },
+    /// Переработчику не хватает сырья.
+    ProcessorStarved,
+    OxygenLow {
+        days: i64,
+    },
+    Suffocated,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -110,16 +140,33 @@ impl World {
         }
     }
 
+    /// Новость от Цереры: без передатчика в модуле её не услышать.
+    pub(crate) fn tell_by_radio(&mut self, owner: ProspectorId, news: News) {
+        if self.has_radio(owner) {
+            self.tell(owner, news);
+        }
+    }
+
+    /// Есть ли у старателя связь с внешним миром. На Церере можно договориться и без радио.
+    pub(crate) fn has_radio(&self, owner: ProspectorId) -> bool {
+        let home = &self.ships[self.module_index(owner)];
+        can_talk(home) || home.place() == Some(Place::Ceres)
+    }
+
     /// Есть ли связь между старателем и его кораблём.
     pub(crate) fn in_touch(&self, index: usize) -> bool {
-        self.ships[index].kind == crate::ships::ShipKind::Module
+        let ship = &self.ships[index];
+        ship.kind == ShipKind::Module
             || self.is_home(index)
-            || (self.ships[index].has_power()
-                && self.ships[self.module_index(self.ships[index].owner)].has_power())
+            || (can_talk(ship) && can_talk(&self.ships[self.module_index(ship.owner)]))
     }
 
     /// Забирает накопившиеся новости.
     pub fn take_events(&mut self) -> Vec<Event> {
         std::mem::take(&mut self.events)
     }
+}
+
+fn can_talk(ship: &Ship) -> bool {
+    ship.has_power() && ship.works(Node::Transmitter)
 }

@@ -1,7 +1,9 @@
 //! Сценарии: несколько правил сразу, как в настоящей игре.
 
+mod living;
 mod trade;
 mod trips;
+mod trouble;
 
 use crate::*;
 

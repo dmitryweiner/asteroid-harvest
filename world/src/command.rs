@@ -2,10 +2,13 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::base::Processor;
 use crate::ceres::Purchase;
+use crate::goods::{Good, Node, Stock};
 use crate::news::News;
 use crate::orders::{Order, Task};
-use crate::ships::{ShipId, ShipKind};
+use crate::ships::{Place, ShipId, ShipKind};
+use crate::units::Mass;
 use crate::world::{ProspectorId, World};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -20,6 +23,34 @@ pub enum Command {
         ship: ShipId,
     },
     Buy(Purchase),
+    SetProcessor(Processor),
+    Print(Node),
+    /// Починить запчастью, которая есть рядом. Исправный узел тоже можно заменить, чтобы сбросить износ.
+    Repair {
+        ship: ShipId,
+        node: Node,
+    },
+    /// Долить комбайну горючего у модуля или на Церере. Кислорода на складе может не остаться.
+    Refuel {
+        ship: ShipId,
+        mass: Mass,
+    },
+    /// Поделиться зарядом с кораблём, который стоит рядом.
+    Charge {
+        from: ShipId,
+        to: ShipId,
+    },
+    /// Выбросить груз комбайна за борт, чтобы хватило горючего.
+    Dump {
+        ship: ShipId,
+    },
+    /// Продать со склада модуля, если модуль на Церере.
+    Sell {
+        good: Good,
+        mass: Mass,
+    },
+    /// Забрать заказ самому, если модуль на Церере.
+    PickUp,
 }
 
 /// Почему команда не принята. Мир при этом не меняется.
@@ -30,10 +61,27 @@ pub enum Refusal {
     WrongShip,
     NoMoney,
     NotForSale,
+    /// Нет связи: сломан свой передатчик или села своя батарея.
+    NoRadio,
+    /// Старатель погиб.
+    Dead,
+    /// Принтер занят.
+    Busy,
+    NoMaterials,
+    NoPart,
+    /// Корабли стоят в разных местах.
+    NotTogether,
+    NotOnCeres,
+    /// Нечего брать.
+    Nothing,
 }
 
 impl World {
     pub fn execute(&mut self, owner: ProspectorId, command: Command) -> Result<(), Refusal> {
+        if !self.prospectors.get(owner.0 as usize).is_some_and(|who| who.alive) {
+            return Err(Refusal::Dead);
+        }
+        let home = self.module_index(owner);
         match command {
             Command::Order { ship, order, repeat } => {
                 let index = self.own_ship(owner, ship)?;
@@ -41,15 +89,68 @@ impl World {
                 if self.ships[index].kind == ShipKind::Module && !flies_only {
                     return Err(Refusal::WrongShip);
                 }
-                self.radio(index, Some(Task::new(order, repeat)));
-                Ok(())
+                self.radio(index, Some(Task::new(order, repeat)))
             }
             Command::Cancel { ship } => {
                 let index = self.own_ship(owner, ship)?;
-                self.radio(index, None);
-                Ok(())
+                self.radio(index, None)
             }
             Command::Buy(what) => self.buy(owner, what),
+            Command::SetProcessor(mode) => {
+                self.set_processor(owner, mode);
+                Ok(())
+            }
+            Command::Print(node) => self.print(owner, node),
+            Command::Repair { ship, node } => {
+                let index = self.own_ship(owner, ship)?;
+                if !self.in_touch(index) {
+                    return Err(Refusal::NotTogether);
+                }
+                self.repair(index, node)
+            }
+            Command::Refuel { ship, mass } => {
+                let index = self.own_ship(owner, ship)?;
+                if self.ships[index].kind == ShipKind::Module {
+                    return Err(Refusal::WrongShip);
+                }
+                let at_ceres = self.ships[index].place() == Some(Place::Ceres) && self.in_touch(index);
+                if !self.is_home(index) && !at_ceres {
+                    return Err(Refusal::NotTogether);
+                }
+                let got = self.refuel(index, mass, false);
+                if got.is_zero() { Err(Refusal::Nothing) } else { Ok(()) }
+            }
+            Command::Charge { from, to } => {
+                let (from, to) = (self.own_ship(owner, from)?, self.own_ship(owner, to)?);
+                if !self.in_touch(from) {
+                    return Err(Refusal::NotTogether);
+                }
+                self.charge(from, to)
+            }
+            Command::Dump { ship } => {
+                let index = self.own_ship(owner, ship)?;
+                if self.ships[index].kind == ShipKind::Module {
+                    return Err(Refusal::WrongShip);
+                }
+                if self.in_touch(index) {
+                    self.ships[index].hold = Stock::default();
+                    self.report(index, News::Accepted { ship });
+                }
+                Ok(())
+            }
+            Command::Sell { good, mass } => {
+                if self.ships[home].place() != Some(Place::Ceres) {
+                    return Err(Refusal::NotOnCeres);
+                }
+                self.sell(home, good, mass);
+                Ok(())
+            }
+            Command::PickUp => {
+                if self.ships[home].place() != Some(Place::Ceres) {
+                    return Err(Refusal::NotOnCeres);
+                }
+                if self.load_purchases(home) { Ok(()) } else { Err(Refusal::Nothing) }
+            }
         }
     }
 
@@ -58,10 +159,15 @@ impl World {
     }
 
     /// Передаёт приказ. Если корабль не слышит, об этом никто не сообщает: он просто не отвечает.
-    fn radio(&mut self, index: usize, task: Option<Task>) {
+    fn radio(&mut self, index: usize, task: Option<Task>) -> Result<(), Refusal> {
         if self.in_touch(index) {
             self.ships[index].task = task;
             self.report(index, News::Accepted { ship: self.ships[index].id });
+            Ok(())
+        } else if self.has_radio(self.ships[index].owner) {
+            Ok(())
+        } else {
+            Err(Refusal::NoRadio)
         }
     }
 }

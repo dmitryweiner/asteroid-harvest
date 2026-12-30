@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::balance::*;
 use crate::ceres::Warehouse;
 use crate::dice::Dice;
-use crate::goods::Good;
+use crate::goods::{Good, Node};
 use crate::news::Event;
 use crate::rocks::{Rock, RockId, RockKind};
 use crate::ships::{Place, Ship, ShipId, ShipKind};
@@ -17,6 +17,7 @@ pub struct ProspectorId(pub u32);
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Prospector {
     pub id: ProspectorId,
+    pub alive: bool,
     /// Деньги в кредитах.
     pub money: i64,
     /// Транспортный модуль, в котором старатель живёт.
@@ -63,17 +64,31 @@ impl World {
     /// Проходит одна секунда.
     pub fn tick(&mut self) {
         self.time += 1;
-        if self.time % HOUR == 0 {
+        let new_hour = self.time % HOUR == 0;
+        if new_hour {
             self.replace_gone_rocks();
         }
         for index in 0..self.ships.len() {
             self.run_power(index);
             self.run_ship(index);
+            if new_hour {
+                self.note_if_in_touch(index);
+                // Двигатель проверяют пробным пуском, перед самым вылетом.
+                for node in [Node::Panels, Node::Drill, Node::Processor, Node::Transmitter] {
+                    self.test_node(index, node);
+                }
+            }
+        }
+        for who in 0..self.prospectors.len() {
+            self.breathe(who);
+            if new_hour {
+                self.check_oxygen(who);
+            }
         }
     }
 
     /// Новый старатель на богатом углистом астероиде, рядом с которым есть железо-никелевый.
-    fn settle(&mut self) {
+    pub(crate) fn settle(&mut self) {
         let id = ProspectorId(self.prospectors.len() as u32);
         let home = self.random_point_around(Point::CERES, HOME_DISTANCE);
         let home_rock = self.add_rock(RockKind::RichCarbon, home);
@@ -90,8 +105,12 @@ impl World {
         stock[Good::Methane] = FIRST_PROPELLANT.part(1, PROPELLANT_PARTS);
         stock[Good::Oxygen] = FIRST_PROPELLANT - stock[Good::Methane]
             + Mass::micrograms(BREATH_PER_DAY.as_micrograms() * FIRST_BREATH_DAYS);
+        for (good, mass) in PRINT_COST {
+            stock[good] = mass.part(FIRST_PRINTS, 1);
+        }
         self.prospectors.push(Prospector {
             id,
+            alive: true,
             money: FIRST_MONEY,
             module: self.ships[module].id,
             warehouse: Warehouse::default(),

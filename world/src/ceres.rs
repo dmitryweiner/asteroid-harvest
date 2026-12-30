@@ -61,6 +61,9 @@ pub(crate) fn propellant_cents() -> i64 {
 impl World {
     pub(crate) fn buy(&mut self, owner: ProspectorId, what: Purchase) -> Result<(), Refusal> {
         let cost = what.cost().ok_or(Refusal::NotForSale)?;
+        if !self.has_radio(owner) {
+            return Err(Refusal::NoRadio);
+        }
         let who = &mut self.prospectors[owner.0 as usize];
         if cost > who.money {
             return Err(Refusal::NoMoney);
@@ -96,7 +99,7 @@ impl World {
         let owner = self.ships[index].owner;
         self.prospectors[owner.0 as usize].money += money;
         // Квитанцию присылает Церера, поэтому она приходит, даже если сам корабль молчит.
-        self.tell(owner, News::Sold { ship: self.ships[index].id, good, mass, money });
+        self.tell_by_radio(owner, News::Sold { ship: self.ships[index].id, good, mass, money });
     }
 
     /// Грузит оплаченное, сколько поместится. Возвращает, взяли ли хоть что-нибудь.

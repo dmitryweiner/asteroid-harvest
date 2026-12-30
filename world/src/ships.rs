@@ -3,11 +3,14 @@
 use serde::{Deserialize, Serialize};
 
 use crate::balance::*;
+use crate::base::Base;
 use crate::flight::Leg;
 use crate::goods::{Parts, Stock};
 use crate::orders::Task;
+use crate::reports::Report;
 use crate::rocks::RockId;
 use crate::units::{Mass, Point};
+use crate::wear::Wear;
 use crate::world::{ProspectorId, World};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,6 +54,12 @@ pub struct Ship {
     /// Заряд батареи, Дж.
     pub battery: i64,
     pub task: Option<Task>,
+    /// Износ узлов, по порядку `Node::ALL`.
+    pub nodes: [Wear; 5],
+    /// Хозяйство, есть только у модуля.
+    pub base: Option<Base>,
+    /// Последний доклад, пока корабль был на связи.
+    pub(crate) report: Option<Report>,
     /// Новый комбайн по прилёте представляется.
     pub(crate) stranger: bool,
 }
@@ -68,6 +77,9 @@ impl Ship {
             parts: Parts::default(),
             battery: 0,
             task: None,
+            nodes: Default::default(),
+            base: (kind == ShipKind::Module).then(Base::default),
+            report: None,
             stranger: false,
         };
         ship.battery = ship.battery_capacity();
