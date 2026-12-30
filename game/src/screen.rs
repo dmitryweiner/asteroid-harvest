@@ -40,9 +40,11 @@ pub fn draw(frame: &mut Frame, app: &App) {
     if app.expanded {
         draw_window(frame, top, app, view, app.window);
     } else {
-        let [left, right] = Layout::horizontal([Constraint::Fill(5), Constraint::Fill(3)]).areas(top);
-        let [journal, telescope] = Layout::vertical([Constraint::Fill(1), Constraint::Length(7)]).areas(left);
-        let [map, ships] = Layout::vertical([Constraint::Fill(1), Constraint::Length(8)]).areas(right);
+        // Сначала строки, потом столбцы: так рамки соседних окон всегда на одной линии.
+        let columns = Layout::horizontal([Constraint::Fill(5), Constraint::Fill(3)]);
+        let [upper, lower] = Layout::vertical([Constraint::Fill(1), Constraint::Length(7)]).areas(top);
+        let [journal, map] = columns.areas(upper);
+        let [telescope, ships] = columns.areas(lower);
         draw_window(frame, journal, app, view, Window::Journal);
         draw_window(frame, map, app, view, Window::Map);
         draw_window(frame, ships, app, view, Window::Ships);
@@ -492,6 +494,16 @@ mod tests {
             ["Журнал", "Карта", "Телескоп", "Корабли", "YOLO812", "До пенсии", "Кислород", "помощь", "@"]
         {
             assert!(text.contains(part), "нет «{part}»:\n{text}");
+        }
+    }
+
+    #[test]
+    fn neighbouring_windows_are_aligned() {
+        for (width, height) in [(80, 24), (149, 37)] {
+            let text = rendered(&app(), width, height);
+            for (left, right) in [("Журнал", "Карта"), ("Телескоп", "Корабли")] {
+                assert!(text.lines().any(|row| row.contains(left) && row.contains(right)), "{text}");
+            }
         }
     }
 
