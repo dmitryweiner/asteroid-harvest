@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::balance::*;
 use crate::base::breath_days;
 use crate::ceres::{cost_of, propellant_cents};
-use crate::flight::{Leg, burn_to_arrive_with, burn_when_leaving_with, intercept};
+use crate::flight::{Leg, burn_to_arrive_with, burn_when_leaving_with, intercept, travel_time};
 use crate::goods::{Good, Node, Stock};
 use crate::news::{Failure, News};
 use crate::rocks::RockId;
@@ -395,8 +395,10 @@ impl World {
         // Последний взгляд на камень перед вылетом.
         self.note_rock(index);
         let from = self.ship_position(index);
-        let (to, arrive) = intercept(from, self.time, |time| self.expected_position(owner, place, time));
-        let leg = Leg { from, to, bound: place, depart: self.time, arrive };
+        let (to, arrive) =
+            intercept(from, self.time, travel_time, |time| self.expected_position(owner, place, time));
+        let thrust = (CRUISE_SPEED * 1000 / THRUST_MM_S2).min((arrive - self.time) / 2);
+        let leg = Leg { from, to, bound: place, depart: self.time, arrive, thrust };
         self.ships[index].location = Location::Flying(leg);
         if seen {
             self.tell(owner, News::Departed { ship: self.ships[index].id, to: place, arrive });
@@ -585,7 +587,8 @@ impl World {
             // Пока комбайн копает, камень вместе с ним дрейфует.
             let leave = time + hop.work;
             let from = place.map_or(at, |place| self.expected_position(ship.owner, place, leave));
-            (at, time) = intercept(from, leave, |time| self.expected_position(ship.owner, hop.to, time));
+            (at, time) =
+                intercept(from, leave, travel_time, |time| self.expected_position(ship.owner, hop.to, time));
             place = Some(hop.to);
         }
         let fuel = match ship.kind {

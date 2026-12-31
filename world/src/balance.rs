@@ -1,7 +1,9 @@
 //! Все числа баланса. Физика проверена расчётом (см. план и тесты), менять её – только с новым расчётом.
 
+use crate::flight::Drive;
 use crate::goods::{Good, Node};
 use crate::rocks::RockKind;
+use crate::ships::ShipKind;
 use crate::units::{DAY, HOUR, MINUTE, Mass, Time};
 
 // --- Место действия ---
@@ -48,6 +50,28 @@ pub const THRUST_MM_S2: i64 = 300;
 pub const BURN_PER_MILLE: i64 = 717;
 /// Метан в горючем – одна часть из пяти по массе, остальное кислород.
 pub const PROPELLANT_PARTS: i64 = 5;
+
+/// Двигатель, который выбрасывает воду.
+pub struct Thruster {
+    /// Тяга, мН.
+    pub force: i64,
+    /// Расход воды, мкг/с: тяга, делённая на скорость истечения.
+    pub flow: i64,
+    /// Крейсерская скорость, м/с. Ионный до неё не разгоняется никогда.
+    pub cruise: i64,
+}
+
+/// Тяга при мощности `P`, КПД 65% и скорости истечения 30 км/с – `2·0,65·P/30 000`. У комбайна 110 кВт,
+/// у модуля 220 кВт. У термоядерного в струе 30 МВт, скорость истечения 50 км/с. Такой КПД на воде
+/// и 10 кВт на килограмм реактора – это техника будущего. `None` – двигатель на метане.
+pub const fn thruster(drive: Drive, kind: ShipKind) -> Option<Thruster> {
+    match (drive, kind) {
+        (Drive::Methane, _) => None,
+        (Drive::Ion, ShipKind::Harvester) => Some(Thruster { force: 4_767, flow: 158_900, cruise: 5000 }),
+        (Drive::Ion, ShipKind::Module) => Some(Thruster { force: 9_533, flow: 317_800, cruise: 5000 }),
+        (Drive::Fusion, _) => Some(Thruster { force: 1_200_000, flow: 24_000_000, cruise: 5000 }),
+    }
+}
 
 // --- Корабли ---
 

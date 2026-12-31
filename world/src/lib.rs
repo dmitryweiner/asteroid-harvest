@@ -30,7 +30,7 @@ pub use base::{
 pub use ceres::{Purchase, Warehouse, propellant_cents};
 pub use charts::{Body, Chart, Look, Search, Watch};
 pub use command::{Command, Refusal};
-pub use flight::{Leg, travel_time};
+pub use flight::{Drive, Flight, Leg, flight, travel_time};
 pub use goods::{Good, Node, Parts, Stock};
 pub use news::{Event, Failure, News};
 pub use orders::{
