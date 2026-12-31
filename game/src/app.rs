@@ -3,9 +3,10 @@
 use std::time::Duration;
 
 use ratatui::crossterm::event::KeyCode;
-use world::Command;
+use world::{Command, News, RockId};
 
-use crate::game::Game;
+use crate::format;
+use crate::game::{Game, Heard};
 use crate::journal::refusal;
 use crate::menu::{self, Choice, Page};
 use crate::radar::RadarEye;
@@ -30,6 +31,8 @@ pub struct App {
     pub sky: SkyEye,
     /// Радар открывается поверх всех окон.
     pub radar: RadarEye,
+    /// Снимок астероида открывается поверх всех окон, когда телескоп закончит.
+    pub picture: Option<RockId>,
     /// Какой корабль выбран в раскрытом окне «Корабли».
     pub ship: usize,
     /// Настоящее время без пауз: по нему движутся рисунки.
@@ -59,6 +62,7 @@ impl App {
             eye: MapEye::default(),
             sky: SkyEye::default(),
             radar: RadarEye::default(),
+            picture: None,
             ship: 0,
             clock: Duration::ZERO,
             settings: Settings::default(),
@@ -103,7 +107,20 @@ impl App {
 
     /// Разбирает, что случилось в мире.
     fn hear(&mut self) {
-        self.game.take_heard();
+        for heard in self.game.take_heard() {
+            if let Heard::News(News::RockSeen { rock } | News::SpectrumTaken { rock, .. }) = heard {
+                if self.menus.is_empty() && !self.radar.open {
+                    self.picture = Some(rock);
+                } else {
+                    // Не отбираем экран у того, кто занят.
+                    self.say(format!("Снимок {} готов, он в меню астероида: T", format::rock(rock)));
+                }
+            }
+        }
+        // Камень мог уйти из области и из каталога, пока на него смотрели.
+        if self.picture.is_some_and(|rock| self.game.view().rock(rock).is_none()) {
+            self.picture = None;
+        }
     }
 
     pub fn press(&mut self, key: KeyCode) -> Wish {
@@ -125,6 +142,11 @@ impl App {
                 self.game.paused = false;
             }
             _ if !self.menus.is_empty() => self.press_in_menu(key),
+            KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') if self.picture.is_some() => {
+                self.picture = None;
+            }
+            // Остальные клавиши закрывают снимок и работают как обычно.
+            _ if self.picture.take().is_some() => return self.press(key),
             KeyCode::Char('s') => {
                 self.open(Page::Ships);
                 // Корабль, который на экране, открывается сразу.
@@ -286,6 +308,11 @@ impl App {
             }
             Choice::Tweak(command) => {
                 self.command(command);
+            }
+            Choice::Show(rock) => {
+                self.menus.clear();
+                self.radar.open = false;
+                self.picture = Some(rock);
             }
             Choice::Switch(what) => {
                 self.settings.switch(what);
@@ -509,6 +536,34 @@ mod tests {
         assert_eq!(app.menus.last().unwrap().0, Page::LookAt(rock));
         pick(&mut app, "Уточнить место");
         assert_eq!(app.game.view().base.telescope.unwrap().look, Look::Visible(rock));
+    }
+
+    #[test]
+    fn picture_opens_when_the_telescope_is_done() {
+        let mut app = app();
+        let rock = app.game.view().rocks[1].chart.rock;
+        let look = |app: &mut App| {
+            app.game.execute(Command::Observe(Look::Visible(rock))).unwrap();
+            app.game.speed = 4;
+            app.advance(Duration::from_secs(3));
+        };
+        look(&mut app);
+        assert_eq!(app.picture, Some(rock));
+        app.press(KeyCode::Esc);
+        assert_eq!(app.picture, None);
+
+        // Занятому – только подсказка, а снимок ждёт в меню.
+        type_keys(&mut app, "m");
+        look(&mut app);
+        assert_eq!((app.picture, app.menus.len()), (None, 1));
+        assert!(app.toast().unwrap().contains("Снимок"));
+        app.menus = vec![(Page::LookAt(rock), 0)];
+        pick(&mut app, "Посмотреть снимок");
+        assert_eq!(app.picture, Some(rock));
+
+        // Чужая клавиша закрывает снимок и делает своё дело.
+        type_keys(&mut app, "s");
+        assert_eq!((app.picture, app.menus.len()), (None, 1));
     }
 
     #[test]

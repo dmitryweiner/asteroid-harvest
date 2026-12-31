@@ -7,6 +7,7 @@ mod journal;
 mod menu;
 mod portrait;
 mod radar;
+mod rock_picture;
 mod save;
 mod screen;
 mod settings;

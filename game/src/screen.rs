@@ -16,6 +16,7 @@ use crate::journal::{Entry, Tone};
 use crate::menu;
 use crate::portrait::{self, Size};
 use crate::radar;
+use crate::rock_picture;
 use crate::sky;
 use crate::windows::Window;
 
@@ -42,7 +43,14 @@ pub fn draw(frame: &mut Frame, app: &App) {
     let [header, top, bottom] =
         Layout::vertical([Constraint::Length(2), Constraint::Fill(1), Constraint::Length(1)]).areas(area);
     draw_header(frame, header, app, view);
-    if app.radar.open {
+    if let Some(one) = app.picture.and_then(|id| view.rock(id)) {
+        let block = panel(format!("Снимок: {}", rock(one.chart.rock)))
+            .border_type(BorderType::Double)
+            .border_style(Style::new().fg(Color::White));
+        let inner = block.inner(top);
+        frame.render_widget(block, top);
+        rock_picture::draw(frame, inner, view, one, app.clock);
+    } else if app.radar.open {
         let block = panel(format!("Радар, до {}", distance(app.radar.range())))
             .border_type(BorderType::Double)
             .border_style(Style::new().fg(Color::White));
@@ -436,6 +444,8 @@ fn draw_hints(frame: &mut Frame, area: Rect, app: &App) {
     let fold = if app.expanded { "свернуть" } else { "раскрыть" };
     let hints = if !app.menus.is_empty() {
         "↑↓ выбрать   Enter дальше   Esc назад   Пробел пауза   1-5 скорость времени".to_string()
+    } else if app.picture.is_some() {
+        "Esc закрыть  T телескоп  S приказы кораблям  1-5 время  Пробел пауза".into()
     } else if app.radar.open {
         "+/- дальность  Esc закрыть  1-5 время  Пробел пауза  ? помощь  Q".into()
     } else {
@@ -554,7 +564,7 @@ mod tests {
     }
 
     /// Печатает экран после этих клавиш, для разработки: `>` – Enter, `<` – Esc, `|` – Tab, `^v` – стрелки,
-    /// `~` – секунда настоящего времени.
+    /// `~` – секунда настоящего времени, `!` – изучить следующий камень и открыть его снимок.
     /// `KEYS='r+~' SIZE=80x24 SEED=812 cargo test -p asteroid-harvest print_screen -- --ignored --nocapture`
     #[test]
     #[ignore = "ничего не проверяет, только печатает экран"]
@@ -566,6 +576,18 @@ mod tests {
             let code = match key {
                 '~' => {
                     (0..20).for_each(|_| app.advance(std::time::Duration::from_millis(50)));
+                    continue;
+                }
+                // Снимок следующего камня с известным составом, будто его уже изучили.
+                '!' => {
+                    let next = app.picture.map_or(1, |now| {
+                        app.game.view().rocks.iter().position(|one| one.chart.rock == now).unwrap() + 1
+                    });
+                    let rock = app.game.view().rocks[next].chart.rock;
+                    app.game.execute(world::Command::Observe(Look::Spectrum(rock))).ok();
+                    app.game.speed = 4;
+                    (0..200).for_each(|_| app.advance(std::time::Duration::from_millis(50)));
+                    app.picture = Some(rock);
                     continue;
                 }
                 '>' => KeyCode::Enter,

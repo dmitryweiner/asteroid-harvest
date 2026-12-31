@@ -14,6 +14,7 @@ use world::{
 use crate::format::*;
 use crate::game::{Game, ME};
 use crate::journal::days;
+use crate::rock_picture;
 use crate::settings::{Settings, Switch, Volume};
 
 /// Какое меню открыто.
@@ -58,6 +59,8 @@ pub enum Choice {
     Tweak(Command),
     /// Изменить настройку и остаться.
     Switch(Switch),
+    /// Показать снимок астероида.
+    Show(RockId),
     Close,
 }
 
@@ -280,6 +283,9 @@ pub fn build(page: &Page, game: &Game, settings: &Settings) -> Menu {
                         "Для спектрометра далеко: нужно не больше {}.",
                         distance(SPECTRUM_RANGE)
                     ));
+                }
+                if rock_picture::is_known(rock) {
+                    menu.add("Посмотреть снимок", Choice::Show(*id));
                 }
             }
             menu
@@ -628,11 +634,6 @@ fn how_to_make(view: &View, lack: Mass) -> String {
     }
 }
 
-fn capitalize(text: &str) -> String {
-    let mut chars = text.chars();
-    chars.next().map_or(String::new(), |first| first.to_uppercase().collect::<String>() + chars.as_str())
-}
-
 fn module_page(view: &View) -> Menu {
     let module = view.module();
     let mut menu = Menu { ship: Some(module.id), ..Menu::new("Модуль") };
@@ -899,6 +900,7 @@ pub const HELP: [(&str, &[&str]); 4] = [
             "Выберите окно телескопа клавишей Tab. Стрелки поворачивают его, + и - меняют увеличение, 0 возвращает к цели или к Церере.",
             "То, что в скобках [ ], попало в прицел. T – изучить: уточнить место или узнать состав.",
             "Из любого другого окна T открывает список всех астероидов. Там же обзор неба, который находит новые камни, и тепловой поиск комбайна.",
+            "Когда телескоп рассмотрит камень, откроется снимок. Потом он есть в меню этого камня.",
             "На небе всё стоит по каталогу. Если данные старые, на самом деле камень может быть в стороне.",
         ],
     ),
