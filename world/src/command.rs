@@ -76,6 +76,10 @@ pub enum Command {
     },
     /// Забрать заказ самому, если модуль на Церере.
     PickUp,
+    /// Купить столько готового горючего прямо на склад, если модуль на Церере.
+    FuelUp {
+        mass: Mass,
+    },
 }
 
 /// Почему команда не принята. Мир при этом не меняется.
@@ -230,6 +234,12 @@ impl World {
                 }
                 self.sell(home, good, mass);
                 Ok(())
+            }
+            Command::FuelUp { mass } => {
+                if self.ships[home].place() != Some(Place::Ceres) {
+                    return Err(Refusal::NotOnCeres);
+                }
+                self.fuel_up(owner, home, mass)
             }
             Command::PickUp => {
                 if self.ships[home].place() != Some(Place::Ceres) {

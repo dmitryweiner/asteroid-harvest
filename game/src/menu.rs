@@ -5,7 +5,7 @@ use world::balance::{
     CAST_IRON, CAST_SLUGS, CAST_TIME, HARVESTER_HOLD, LASER_ENERGY, LASER_RANGE, PENSION, PRINT_COST,
     PRINT_TIME, SLUG_RANGE, SOS_BREATH_DAYS, SOS_COST, SOS_WAIT, SPECTRUM_RANGE, SURVEY_RANGE, price,
 };
-use world::{BALLAST, after_processing, ballast_to_throw};
+use world::{BALLAST, after_processing, ballast_to_throw, fuel_to_add, propellant_cents};
 use world::{
     Body, Command, DAY, Defence, Depot, Destination, Good, Guard, Location, Look, Mass, Node, Order, Place,
     Point, Processor, Purchase, RaidPhase, RaidView, RockId, RockKind, RockView, ShipId, ShipKind, ShipView,
@@ -44,6 +44,8 @@ pub enum Page {
     Ceres,
     BuyGood(Good),
     SellGood,
+    /// Купить готовое горючее на Церере.
+    FuelUp,
     /// Выбросить со склада модуля: что и сколько.
     ThrowGood,
     ThrowAmount(Good),
@@ -286,6 +288,7 @@ pub fn build(page: &Page, game: &Game, settings: &Settings) -> Menu {
             }
             menu
         }
+        Page::FuelUp => fuel_up(view),
         Page::ThrowGood => throw_good(view),
         Page::ThrowAmount(what) => throw_amount(view, *what),
         Page::SellGood => {
@@ -649,6 +652,10 @@ fn fuel_lines(view: &View, one: &ShipView, estimate: &world::Estimate) -> Vec<St
     if let Some(excess) = one.excess {
         lines.push(format!("Выбросьте лишнее, это есть в меню комбайна: {}.", mass_up(excess)));
     }
+    if on_ceres(view) && (by_module || one.home) {
+        lines.push("Горючее продают здесь же: в меню модуля «Заправиться».".into());
+        return lines;
+    }
     let advice = if by_module { throw_advice(view) } else { Vec::new() };
     if !advice.is_empty() {
         // Добывать ещё сырья бесполезно: оно тоже весит.
@@ -676,6 +683,51 @@ fn throw_advice(view: &View) -> Vec<String> {
         lines.push(format!("Если сначала сделать горючее из сырья ({time}), {later}."));
     }
     lines
+}
+
+const FUEL_UP: &str = "Заправиться…";
+
+fn on_ceres(view: &View) -> bool {
+    view.module().report.location == Location::At(Place::Ceres)
+}
+
+/// Горючее для модуля: сначала столько, сколько не хватает на перелёт, потом круглые числа.
+fn fuel_up(view: &View) -> Menu {
+    let mut menu = Menu::new("Заправить модуль");
+    let report = &view.module().report;
+    let per_ton = money(propellant_cents() * 10);
+    menu.say(format!("У вас {}. Тонна горючего стоит {per_ton}: в ней метан и кислород.", money(view.money)));
+    menu.say(format!("На складе готово {}.", mass(propellant_in(&report.hold))));
+    if !view.warehouse.is_empty() {
+        let order = mass(view.warehouse.mass());
+        menu.say(format!("Сначала заберите заказ, {order}: здесь он не посчитан."));
+        menu.add("Забрать заказ", Choice::Tweak(Command::PickUp));
+    }
+    let mut add = |load: Mass, tail: &str| {
+        let cost = money(propellant_cents() * load.whole_kg() / 100);
+        let label = format!("{:>7}{cost:>13}{tail}", mass(load));
+        menu.add(label, Choice::Do(Command::FuelUp { mass: load }));
+    };
+    let mut enough = Vec::new();
+    for (flights, tail) in [(1, "   хватит на один перелёт"), (2, "   хватит на два: туда и обратно")]
+    {
+        let load = fuel_to_add(&report.hold, report.parts.mass(), flights);
+        if load.is_zero() {
+            enough.push(flights);
+        } else {
+            add(load, tail);
+        }
+    }
+    for load in [5, 10, 20, 50].map(Mass::tons) {
+        add(load, "");
+    }
+    match enough.len() {
+        0 => {}
+        1 => menu.say("На один перелёт уже хватит."),
+        _ => menu.say("На два перелёта уже хватит."),
+    }
+    menu.say("Это для самого модуля с тем, что лежит на складе. Комбайны возьмут отсюда же.");
+    menu
 }
 
 fn throw_good(view: &View) -> Menu {
@@ -835,6 +887,12 @@ fn module_page(view: &View) -> Menu {
     }
     menu.open("Напечатать запчасть…", Page::Print);
     menu.head(printer(view));
+    if on_ceres(view) {
+        menu.open(FUEL_UP, Page::FuelUp);
+        menu.head(Section::new("Церера", ("модуль у причала".into(), Color::Green)));
+        menu.open("Продать со склада…", Page::SellGood);
+        menu.add("Забрать заказ", Choice::Do(Command::PickUp));
+    }
     menu.open("Починить модуль…", Page::Repair(module.id));
     menu.head(Section::new("Модуль", (String::new(), Color::Gray)));
     menu.open("Лететь…", Page::Fly(module.id));
@@ -842,10 +900,6 @@ fn module_page(view: &View) -> Menu {
     menu.open("Выбросить со склада…", Page::ThrowGood);
     menu.open("Сигнал бедствия…", Page::Sos);
     menu.open("Защита от пиратов…", Page::Defence);
-    if module.report.location == Location::At(Place::Ceres) {
-        menu.open("Продать со склада…", Page::SellGood);
-        menu.add("Забрать заказ", Choice::Do(Command::PickUp));
-    }
     menu
 }
 
@@ -979,6 +1033,9 @@ fn ceres_page(view: &View) -> Menu {
     }
     if !view.radio {
         menu.say("Связи с Церерой нет.");
+    }
+    if on_ceres(view) {
+        menu.open("Заправить модуль…", Page::FuelUp);
     }
     for what in [Good::Oxygen, Good::Methane, Good::Iron] {
         let cents = price(what).buy.unwrap_or(0);
@@ -1314,6 +1371,42 @@ mod tests {
         let items = build(&Page::Module, game, &Settings::default()).items;
         let item = items.into_iter().find(|item| item.label.contains(text)).unwrap();
         item.label.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn module_on_ceres_is_offered_fuel_for_the_flight() {
+        let mut save = serde_json::to_value(Game::new(812)).unwrap();
+        save["world"]["ships"][0]["location"] = serde_json::json!({ "At": "Ceres" });
+        save["world"]["ships"][0]["hold"][Good::Methane as usize] = 0.into();
+        save["world"]["prospectors"][0]["money"] = 300_000.into();
+        let mut game: Game = serde_json::from_value(save).unwrap();
+        let labels = |game: &Game, page| -> Vec<String> {
+            let items = build(&page, game, &Settings::default()).items;
+            items.into_iter().map(|item| item.label).collect()
+        };
+        for page in [Page::Module, Page::Ceres] {
+            assert!(labels(&game, page).iter().any(|label| label.starts_with("Заправить")));
+        }
+        assert!(!labels(&Game::new(812), Page::Module).iter().any(|label| label.starts_with("Заправить")));
+
+        let (ship, rock) = (game.view().module().id, game.view().rocks[1].chart.rock);
+        let fly = Page::Confirm(ship, Order::Fly { to: Destination::Rock(rock) }, false);
+        assert!(text(&fly, &game).contains("Горючее продают здесь же"));
+        // Купленное раньше сначала надо забрать, иначе купишь лишнее.
+        game.execute(Command::Buy(Purchase::Good(Good::Methane, Mass::tons(1)))).unwrap();
+        assert!(text(&Page::FuelUp, &game).contains("Сначала заберите заказ, 1 т"));
+        let menu = build(&Page::FuelUp, &game, &Settings::default());
+        assert_eq!(menu.items[0].label, "Забрать заказ");
+        let Choice::Tweak(pick_up) = menu.items[0].choice.clone() else { panic!() };
+        game.execute(pick_up).unwrap();
+
+        let menu = build(&Page::FuelUp, &game, &Settings::default());
+        assert!(menu.items[0].label.contains("на один перелёт") && menu.items[1].label.contains("на два"));
+        let Choice::Do(buy) = menu.items[0].choice.clone() else { panic!() };
+        game.execute(buy).unwrap();
+        assert!(!text(&fly, &game).contains("Не хватает"));
+        assert!(text(&Page::FuelUp, &game).contains("На один перелёт уже хватит"));
+        assert!(labels(&game, Page::FuelUp)[0].contains("на два"));
     }
 
     #[test]
