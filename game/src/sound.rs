@@ -34,6 +34,8 @@ pub enum Cue {
     // Отсюда начинаются тревоги.
     Trouble,
     Broken,
+    Shot,
+    Raid,
     Oxygen,
     Death,
 }
@@ -90,7 +92,26 @@ impl Cue {
             | News::Searching { .. } => Cue::Trouble,
             News::Broken { .. } | News::BatteryDead { .. } => Cue::Broken,
             News::OxygenLow { .. } => Cue::Oxygen,
-            News::Suffocated => Cue::Death,
+            News::TargetConfirmed => Cue::Accepted,
+            News::Cast { .. } => Cue::Done,
+            News::Captured { .. } => Cue::Coin,
+            News::RaidFled | News::RaidOutrun | News::AmbushEscaped { .. } | News::AmbushRepelled { .. } => {
+                Cue::Hello
+            }
+            News::LootDropped { .. } => Cue::Work,
+            News::Lasers { .. } | News::Slug { .. } => Cue::Shot,
+            News::PirateNotice | News::Yielded { .. } => Cue::Trouble,
+            News::TheyHit { .. }
+            | News::HitOurselves { .. }
+            | News::Plundered { .. }
+            | News::Robbed { .. }
+            | News::Stolen { .. } => Cue::Broken,
+            News::ColdRock { .. }
+            | News::StrangerSeen { .. }
+            | News::StrangerBrakes { .. }
+            | News::Boarding { .. }
+            | News::Ambushed { .. } => Cue::Raid,
+            News::Suffocated | News::Killed => Cue::Death,
         })
     }
 
@@ -122,6 +143,10 @@ impl Cue {
             Cue::Hello => &[Tone(523, 80), Tone(659, 80), Tone(784, 80), Tone(1047, 160)],
             Cue::Trouble => &[Tone(330, 120), Rest(40), Tone(247, 200)],
             Cue::Broken => &[Noise(1200, 80), Tone(311, 110), Tone(233, 110), Tone(156, 240)],
+            Cue::Shot => &[Noise(6000, 30), Noise(1500, 60), Tone(90, 90)],
+            Cue::Raid => {
+                &[Tone(740, 90), Rest(50), Tone(740, 90), Rest(50), Tone(740, 90), Rest(90), Tone(494, 320)]
+            }
             Cue::Oxygen => &[
                 Tone(880, 130),
                 Tone(587, 130),
@@ -300,7 +325,7 @@ mod output {
 mod tests {
     use super::*;
 
-    const ALL: [Cue; 15] = [
+    const ALL: [Cue; 17] = [
         Cue::Static,
         Cue::Announcement,
         Cue::Accepted,
@@ -314,6 +339,8 @@ mod tests {
         Cue::Hello,
         Cue::Trouble,
         Cue::Broken,
+        Cue::Shot,
+        Cue::Raid,
         Cue::Oxygen,
         Cue::Death,
     ];

@@ -139,6 +139,7 @@ fn draw_scope(frame: &mut Frame, area: Rect, eye: &RadarEye, view: &View, dust: 
                     .map_or(('?', Color::Yellow), |rock| (menu::symbol(rock), menu::rock_color(rock))),
                 EchoKind::Ship(_) => ('<', Color::White),
                 EchoKind::Neighbour => ('>', Color::LightGreen),
+                EchoKind::Stranger => ('!', Color::LightRed),
             };
             put((echo.place.x - here.x) as f64, (echo.place.y - here.y) as f64, symbol, color);
         }
@@ -180,6 +181,7 @@ fn name(view: &View, echo: &Echo) -> String {
             view.ship(id).map_or("Чужой корабль".into(), |ship| format::ship(ship).into())
         }
         EchoKind::Neighbour => "Сосед".into(),
+        EchoKind::Stranger => "Без позывных".into(),
     }
 }
 

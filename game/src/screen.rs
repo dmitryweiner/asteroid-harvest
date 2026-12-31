@@ -7,7 +7,7 @@ use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Widget, Wrap};
 use world::balance::PENSION;
-use world::{Location, Look, Place, Point, ShipKind, ShipView, View};
+use world::{Location, Look, Place, Point, RaidPhase, ShipKind, ShipView, View};
 
 use crate::app::App;
 use crate::format::*;
@@ -425,6 +425,9 @@ fn gauge(name: &str, value: i64, full: i64, text: String, [deadly, bad]: [i64; 2
 
 /// Все ли корабли в порядке, коротко.
 fn fleet_state(view: &View) -> (String, Color) {
+    if view.raid.as_ref().is_some_and(|raid| !matches!(raid.phase, RaidPhase::Leaving { .. })) {
+        return ("НАПАДЕНИЕ".into(), Color::LightRed);
+    }
     let silent = view.ships.iter().filter(|one| !one.in_touch).count();
     let broken = view.ships.iter().filter(|one| one.in_touch && !one.report.broken.is_empty()).count();
     match (silent, broken) {
@@ -441,6 +444,18 @@ fn draw_hints(frame: &mut Frame, area: Rect, app: &App) {
         frame.render_widget(Line::from(format!(" {toast}")).fg(Color::LightYellow), area);
         return;
     }
+    if let Some(raid) = app.game.view().raid
+        && app.menus.is_empty()
+        && !matches!(raid.phase, RaidPhase::Leaving { .. })
+    {
+        let away = match raid.phase {
+            RaidPhase::Boarding { .. } => "Пираты режут люк!".into(),
+            _ => format!("Без позывных, до него {}!", distance(raid.distance)),
+        };
+        let text = format!(" {away}  B защита  R радар  Пробел пауза  1-5 время").fg(Color::LightRed);
+        frame.render_widget(Line::from(text), area);
+        return;
+    }
     let fold = if app.expanded { "свернуть" } else { "раскрыть" };
     let hints = if !app.menus.is_empty() {
         "↑↓ выбрать   Enter дальше   Esc назад   Пробел пауза   1-5 скорость времени".to_string()
@@ -451,7 +466,8 @@ fn draw_hints(frame: &mut Frame, area: Rect, app: &App) {
     } else {
         match app.window {
             Window::Journal => {
-                "S корабли M модуль C Церера T телескоп R радар O настройки 1-5 время Tab ? Q".into()
+                // О настройках напоминает рамка журнала.
+                "S корабли M модуль C Церера T телескоп R радар B защита  1-5 время Tab ? Q".into()
             }
             Window::Map => format!("←↑↓→ двигать  +/- масштаб  0 к модулю  Enter {fold}  Tab окно  ? помощь"),
             Window::Ships if app.expanded => {
@@ -530,12 +546,17 @@ fn draw_end(frame: &mut Frame, area: Rect, view: &View) {
         Location::At(Place::Void(_)) => "в пустоте".into(),
         Location::Flying(_) => "в пути".into(),
     };
+    let (cause, after) = if view.killed {
+        ("Пираты вошли в модуль", "Соседи прилетят через неделю и поделят то, что осталось.")
+    } else {
+        ("Кислород кончился", "Соседи прилетят через неделю и поделят никель.")
+    };
     let lines = vec![
-        Line::from("Кислород кончился".fg(Color::LightRed)),
+        Line::from(cause.fg(Color::LightRed)),
         Line::default(),
         Line::from(format!("Старатель прожил в Поясе {} и умер {place}.", duration(view.time))),
         Line::from(format!("На пенсию накоплено {} из {}.", money(view.money), money(PENSION))),
-        Line::from("Соседи прилетят через неделю и поделят никель."),
+        Line::from(after),
         Line::default(),
         Line::from("Сохранение стёрто."),
         Line::default(),
@@ -564,7 +585,7 @@ mod tests {
     }
 
     /// Печатает экран после этих клавиш, для разработки: `>` – Enter, `<` – Esc, `|` – Tab, `^v` – стрелки,
-    /// `~` – секунда настоящего времени, `!` – изучить следующий камень и открыть его снимок.
+    /// `~` – секунда настоящего времени, `#` – нападение через два часа, `!` – изучить следующий камень и открыть его снимок.
     /// `KEYS='r+~' SIZE=80x24 SEED=812 cargo test -p asteroid-harvest print_screen -- --ignored --nocapture`
     #[test]
     #[ignore = "ничего не проверяет, только печатает экран"]
@@ -588,6 +609,11 @@ mod tests {
                     app.game.speed = 4;
                     (0..200).for_each(|_| app.advance(std::time::Duration::from_millis(50)));
                     app.picture = Some(rock);
+                    continue;
+                }
+                // Учебная тревога: пираты будут через два часа.
+                '#' => {
+                    app.game.world.rehearse_raid(crate::game::ME, 2 * world::HOUR);
                     continue;
                 }
                 '>' => KeyCode::Enter,
@@ -828,6 +854,28 @@ mod tests {
         app.press(KeyCode::Down);
         let text = rendered(&app, 80, 24);
         for part in ["►YOLO812", "══YOLO812══", "якорями", "баки 0 кг из 50 т"] {
+            assert!(text.contains(part), "нет «{part}»:\n{text}");
+        }
+    }
+
+    #[test]
+    fn raid_is_seen_from_every_window_and_fits_the_smallest_screen() {
+        let mut app = app();
+        app.game.world.rehearse_raid(crate::game::ME, 2 * world::HOUR);
+        app.game.speed = 3;
+        app.advance(std::time::Duration::from_secs(9));
+        let text = rendered(&app, 80, 24);
+        assert!(
+            text.contains("НАПАДЕНИЕ") && text.contains("B защита  R радар  Пробел пауза  1-5 время"),
+            "{text}"
+        );
+        app.press(KeyCode::Char('r'));
+        assert!(rendered(&app, 80, 24).contains("Без позывных: "));
+        app.press(KeyCode::Char('b'));
+        let text = rendered(&app, 80, 24);
+        for part in
+            ["Пираты тормозят", "Подтвердить цель", "Залп лазером", "Отдать груз", "Без меня: стрелять"]
+        {
             assert!(text.contains(part), "нет «{part}»:\n{text}");
         }
     }

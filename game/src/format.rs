@@ -59,6 +59,15 @@ pub fn duration(time: Time) -> String {
     }
 }
 
+/// Точно до секунды: в бою минуты – это долго.
+pub fn seconds(time: Time) -> String {
+    if time < MINUTE {
+        format!("{time} с")
+    } else {
+        format!("{} мин {} с", time / MINUTE, time % MINUTE)
+    }
+}
+
 /// Коротко, для узких панелей: только старшая единица.
 pub fn short_duration(time: Time) -> String {
     if time >= DAY {

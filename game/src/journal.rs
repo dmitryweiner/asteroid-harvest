@@ -1,7 +1,7 @@
 //! Журнал: превращает события мира во фразы.
 
 use serde::{Deserialize, Serialize};
-use world::{DAY, Failure, HOUR, News, Node, Purchase, Refusal, RockKind, ShipId, ShipKind, Time, View};
+use world::{DAY, Failure, HOUR, Mass, News, Node, Purchase, Refusal, RockKind, ShipId, Stock, Time, View};
 
 use crate::format::*;
 use crate::settings::Settings;
@@ -249,6 +249,12 @@ pub fn refusal(why: Refusal) -> &'static str {
         Refusal::NotOnCeres => "Для этого надо быть на Церере",
         Refusal::Nothing => "Брать нечего",
         Refusal::AlreadyCalled => "Сосед уже летит, быстрее не сможет",
+        Refusal::NoTarget => "Стрелять не в кого",
+        Refusal::OutOfRange => "Отсюда не достать",
+        Refusal::NotReady => "Оружие ещё не готово",
+        Refusal::NoSlugs => "Болванки кончились",
+        Refusal::NoIron => "Железа не хватает",
+        Refusal::NoPower => "Заряда не хватает",
         Refusal::NotInTrouble => "Вы не в беде: воздух есть, никто не застрял",
     }
 }
@@ -275,12 +281,14 @@ fn found(kind: RockKind) -> &'static str {
 }
 
 fn phrase(view: &View, time: Time, news: &News) -> (String, String, Tone) {
-    let known = |id: ShipId| view.ship(id).expect("новости приходят только от своих кораблей");
-    let from = |id: ShipId| ship(known(id)).to_string();
-    let is_module = |id: ShipId| known(id).kind == ShipKind::Module;
+    // Корабль, который прислал новость, в ту же секунду могли и угнать.
+    let from = |id: ShipId| view.ship(id).map_or("Комбайн", |one| ship(one)).to_string();
+    let is_module = |id: ShipId| id == view.module().id;
     let module = || "Модуль".to_string();
     let telescope = || "Телескоп".to_string();
     let ceres = || "Церера".to_string();
+    let radar = || "Радар".to_string();
+    let guns = || "Пушки".to_string();
     use Tone::*;
     match news {
         News::Accepted { ship } if is_module(*ship) => (module(), "Принято".into(), Calm),
@@ -402,9 +410,95 @@ fn phrase(view: &View, time: Time, news: &News) -> (String, String, Tone) {
         News::HeatSeen { ship, warm: false } => {
             (telescope(), format!("Вижу {}: холодный, как камень", from(*ship)), Bad)
         }
+        News::PirateNotice => {
+            let text = "В районе видели корабли без позывных. Держите болванки сухими. Оружие, напоминаем, запрещено";
+            (ceres(), text.into(), Bad)
+        }
+        News::ColdRock { arrive } => {
+            let text = format!(
+                "Холодный камень, которого нет в каталоге. Летит к нам, будет через {}",
+                duration(arrive - time)
+            );
+            (telescope(), text, Bad)
+        }
+        News::StrangerSeen { arrive } => {
+            let text = format!(
+                "Метеорит, идёт прямо на нас. Позывных нет. Будет через {}. Защита – B",
+                duration(arrive - time)
+            );
+            (radar(), text, Deadly)
+        }
+        News::StrangerBrakes { arrive } => {
+            let text = format!(
+                "Метеорит тормозит. Метеорит просит не стрелять и приготовить груз. Осталось {}",
+                duration(arrive - time)
+            );
+            (radar(), text, Deadly)
+        }
+        News::TargetConfirmed => (radar(), "Записал: не камень. Целюсь как следует".into(), Good),
+        News::Lasers { shots, hits } => {
+            let text = match (shots, hits) {
+                (1, 0) => "Лазер: мимо".into(),
+                (1, _) => "Лазер: попал, краска дымится".into(),
+                _ => format!("Лазеры: попаданий {hits} из {shots}"),
+            };
+            (guns(), text, if *hits > 0 { Good } else { Calm })
+        }
+        News::Slug { hit: true } => (guns(), "Болванка попала. Валенок на пульте, код 114".into(), Good),
+        News::Slug { hit: false } => (guns(), "Болванка ушла мимо. Жалко болванку".into(), Calm),
+        News::HitOurselves { node: what } => {
+            (guns(), format!("Задели и себя. Сломано: {}", node(*what)), Bad)
+        }
+        News::TheyHit { node: what } => (module(), format!("В нас попали. Сломано: {}", node(*what)), Deadly),
+        News::RaidFled => (radar(), "Метеорит передумал и улетает".into(), Good),
+        News::RaidOutrun => (radar(), "Метеорит отстал: тормозить ему уже не за кем".into(), Good),
+        News::Boarding { until } => {
+            let text = format!("Стучат. Режут люк, хватит его на {}", duration(until - time));
+            (module(), text, Deadly)
+        }
+        News::Yielded { cargo } if cargo.total() < Mass::kg(1) => {
+            ("Пираты".into(), "Посмотрели ваш склад. Держитесь там. Улетаем".into(), Calm)
+        }
+        News::Yielded { cargo } => {
+            let text = format!("Приятно иметь дело. Взяли {}", list_of(cargo));
+            ("Пираты".into(), text, Bad)
+        }
+        News::Plundered { cargo } if cargo.total() < Mass::kg(1) => {
+            (module(), "Вошли, осмотрелись и ушли: брать нечего".into(), Bad)
+        }
+        News::Plundered { cargo } => (module(), format!("Вас ограбили. Унесли {}", list_of(cargo)), Deadly),
+        News::LootDropped { cargo } => {
+            (radar(), format!("Метеорит роняет груз: {}. Подобрали", list_of(cargo)), Good)
+        }
+        News::Captured { money: paid } => {
+            let text = format!(
+                "Они сдаются. Церера забрала корабль за {}. Рассказывать об этом не стоит",
+                money(*paid)
+            );
+            (radar(), text, Good)
+        }
+        News::Killed => (module(), "Люк открыт. Это не соседи".into(), Deadly),
+        News::Cast { slugs } => ("Принтер".into(), format!("Отлил болванок: {slugs}"), Good),
+        News::Ambushed { ship } => {
+            let text = "Рядом кто-то тормозит, позывных нет. Будут через час. Могу улететь, если прикажете";
+            (from(*ship), text.into(), Deadly)
+        }
+        News::AmbushEscaped { ship } => (from(*ship), "Ушёл. Они остались с камнем".into(), Good),
+        News::AmbushRepelled { ship } => (from(*ship), "Хотели меня угнать. Я не захотел".into(), Good),
+        News::Robbed { ship, cargo } if cargo.total() < Mass::kg(1) => {
+            (from(*ship), "Обыскали трюм, ничего не нашли, обозвали. Работаю дальше".into(), Bad)
+        }
+        News::Robbed { ship, cargo } => {
+            (from(*ship), format!("Меня ограбили. Унесли {}. Цел", list_of(cargo)), Bad)
+        }
+        News::Stolen { name } => (name.clone(), "Меня угоняют. Было приятно с вами рабо".into(), Deadly),
         News::Surveyed { found: 0 } => (telescope(), "Обзор закончен, ничего нового".into(), Calm),
         News::Surveyed { found } => (telescope(), format!("Обзор закончен, новых камней: {found}"), Good),
     }
+}
+
+fn list_of(cargo: &Stock) -> String {
+    cargo.iter().map(|(good, mass)| amount(good, mass)).collect::<Vec<_>>().join(", ")
 }
 
 /// «1 сутки», «60 суток».

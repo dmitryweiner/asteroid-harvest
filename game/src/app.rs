@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use ratatui::crossterm::event::KeyCode;
-use world::{Command, News, RockId};
+use world::{Command, Defence, News, RockId};
 
 use crate::format;
 use crate::game::{Game, Heard};
@@ -165,6 +165,15 @@ impl App {
             }
             KeyCode::Char('m') => self.open(Page::Module),
             KeyCode::Char('c') => self.open(Page::Ceres),
+            KeyCode::Char('b') => {
+                self.open(Page::Defence);
+                // В бою курсор сразу на боевых приказах.
+                if self.game.view().raid.is_some()
+                    && let Some(top) = self.menus.last_mut()
+                {
+                    top.1 = menu::FIRST_BATTLE_ITEM;
+                }
+            }
             KeyCode::Char('t') => {
                 self.open(Page::Telescope);
                 // То, что в прицеле, открывается сразу, а Esc ведёт к полному списку.
@@ -345,7 +354,10 @@ impl App {
             | Command::Dump { .. }
             | Command::Lighten { .. } => "Приказ отправлен",
             Command::Observe(_) => "Телескоп наводится",
-            Command::Print(_) => "Принтер загудел",
+            Command::Print(_) | Command::CastSlugs => "Принтер загудел",
+            Command::Defend(Defence::Confirm) => "Цель подтверждена",
+            Command::Defend(Defence::Laser | Defence::Slug) => "Огонь",
+            Command::Defend(Defence::Yield) => "Груз отдан",
             Command::CallForHelp => "Сигнал подан",
             _ => "Сделано",
         };
@@ -374,6 +386,7 @@ fn latin(letter: char) -> char {
         'й' => 'q',
         'к' => 'r',
         'щ' => 'o',
+        'и' => 'b',
         // Клавиша «?» без Shift, в обеих раскладках.
         '/' | '.' => '?',
         other => other,
@@ -467,8 +480,15 @@ mod tests {
     fn every_page_opens_and_every_item_is_reachable() {
         // Обходит всё дерево меню: ни одна страница не падает и не пуста без объяснений.
         let app = app();
-        let mut queue =
-            vec![Page::Ships, Page::Module, Page::Ceres, Page::Telescope, Page::Help, Page::SellGood];
+        let mut queue = vec![
+            Page::Ships,
+            Page::Module,
+            Page::Ceres,
+            Page::Telescope,
+            Page::Help,
+            Page::SellGood,
+            Page::Defence,
+        ];
         let mut seen = 0;
         while let Some(page) = queue.pop() {
             let menu = menu::build(&page, &app.game, &app.settings);
@@ -664,6 +684,55 @@ mod tests {
         type_keys(&mut app, " ");
         app.advance(Duration::from_secs(10));
         assert_eq!(app.game.world.time(), 10);
+    }
+
+    /// Партия, в которой пираты уже тормозят.
+    fn raided() -> App {
+        let mut app = app();
+        app.game.world.rehearse_raid(crate::game::ME, 2 * world::HOUR);
+        type_keys(&mut app, "4");
+        app.advance(Duration::from_secs(9));
+        assert!(app.game.view().raid.is_some());
+        app
+    }
+
+    #[test]
+    fn battle_is_fought_from_the_keyboard() {
+        let mut app = raided();
+        // Та же клавиша в русской раскладке.
+        type_keys(&mut app, "и>");
+        assert!(app.game.view().raid.unwrap().confirmed);
+        assert_eq!(app.menus.len(), 1, "меню боя остаётся открытым");
+        type_keys(&mut app, "v>");
+        assert_eq!(app.toast(), Some("Отсюда не достать"));
+        pick(&mut app, "Отдать груз");
+        assert!(app.game.view().raid.is_none() && app.menus.is_empty());
+        assert!(app.game.journal.entries().iter().any(|entry| entry.source == "Пираты"));
+    }
+
+    #[test]
+    fn standing_order_is_chosen_in_peace() {
+        let mut app = app();
+        type_keys(&mut app, "b");
+        pick(&mut app, "только доложить");
+        assert_eq!(app.game.view().base.guard, world::Guard::Watch);
+    }
+
+    #[test]
+    fn lost_fight_ends_the_game() {
+        for seed in 0..60 {
+            let mut app = App::new(Game::new(seed));
+            app.game.execute(Command::Guard(world::Guard::Watch)).unwrap();
+            app.game.world.rehearse_raid(crate::game::ME, 2 * world::HOUR);
+            app.game.speed = 4;
+            app.advance(Duration::from_secs(3));
+            if app.over {
+                assert!(app.game.view().killed);
+                assert_eq!(app.cue, Some(Cue::Death));
+                return;
+            }
+        }
+        panic!("пираты ни разу не победили");
     }
 
     #[test]
