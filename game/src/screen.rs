@@ -38,7 +38,9 @@ pub fn draw(frame: &mut Frame, app: &App) {
     if app.over {
         return draw_end(frame, area, view);
     }
-    let [top, bottom] = Layout::vertical([Constraint::Fill(1), Constraint::Length(4)]).areas(area);
+    let [header, top, bottom] =
+        Layout::vertical([Constraint::Length(2), Constraint::Fill(1), Constraint::Length(1)]).areas(area);
+    draw_header(frame, header, app, view);
     if app.radar.open {
         let block = panel(format!("Радар, до {}", distance(app.radar.range())))
             .border_type(BorderType::Double)
@@ -59,7 +61,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
         draw_window(frame, ships, app, view, Window::Ships);
         draw_window(frame, telescope, app, view, Window::Telescope);
     }
-    draw_status(frame, bottom, app, view);
+    draw_hints(frame, bottom, app);
     draw_menu(frame, top, app);
 }
 
@@ -75,6 +77,9 @@ fn draw_window(frame: &mut Frame, area: Rect, app: &App, view: &View, window: Wi
     if window == app.window {
         // Активное окно заметно и без цвета: у него двойная рамка.
         block = panel(title).border_type(BorderType::Double).border_style(Style::new().fg(Color::White));
+    }
+    if window == Window::Journal {
+        block = block.title(Line::from(" O – настройки ".fg(Color::DarkGray)).right_aligned());
     }
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -329,37 +334,82 @@ fn draw_telescope(frame: &mut Frame, inner: Rect, app: &App, view: &View) {
     frame.render_widget(Paragraph::new(lines).fg(Color::Gray).wrap(Wrap { trim: true }), data);
 }
 
-// --- Строка состояния ---
+// --- Шапка и подсказки ---
 
-fn draw_status(frame: &mut Frame, area: Rect, app: &App, view: &View) {
-    let left = (PENSION - view.money + view.debt).max(0);
-    let title = if left == 0 {
-        format!("Накоплено {}, на пенсию хватит. Но кто тогда будет верифицировать?", money(view.money))
-    } else {
-        format!("Накоплено {}, до пенсии ещё {}", money(view.money), money(left))
-    };
-    let mut block = panel(title);
-    if let Some(toast) = app.toast() {
-        block = block.title_bottom(Line::from(format!(" {toast} ")).fg(Color::LightYellow));
-    }
+/// Столько суток дыхания – полная шкала. Если больше, волноваться не о чем.
+const BREATH_SCALE: i64 = 60;
+/// Столько горючего – полная шкала: на рейс с грузом нужно около 20 т.
+const FUEL_SCALE: i64 = 40;
+
+/// Главное, от чего зависит жизнь. Видно всегда, что бы ни было открыто.
+fn draw_header(frame: &mut Frame, area: Rect, app: &App, view: &View) {
+    let [upper, lower] = Layout::vertical([Constraint::Length(1); 2]).areas(area);
     let speed =
         if app.game.paused { "пауза".to_string() } else { format!("×{}", SPEEDS[app.game.speed]) };
+    let left = (PENSION - view.money + view.debt).max(0);
+    let savings = if left == 0 {
+        format!("Накоплено {}, на пенсию хватит", money(view.money))
+    } else {
+        format!("Накоплено {}, до пенсии {}", money(view.money), money(left))
+    };
+    let time = Line::from(vec![
+        format!(" {speed:<6}").fg(Color::White).add_modifier(Modifier::BOLD),
+        format!("Сутки {}, {}", day(view.time), clock(view.time)).fg(Color::Gray),
+    ]);
+    frame.render_widget(time, upper);
+    frame.render_widget(Line::from(format!("{savings} ")).fg(Color::Gray).right_aligned(), upper);
+
     let breath =
         if view.breath_days > 999 { ">999 сут".into() } else { format!("{} сут", view.breath_days) };
-    let breath_color = match view.breath_days {
-        ..10 => Color::LightRed,
-        10..30 => Color::Yellow,
-        _ => Color::Gray,
-    };
+    let mut spans = gauge("Кислород", view.breath_days, BREATH_SCALE, breath, [10, 30]);
     let charge = menu::charge_percent(view.module());
-    let charge_color = if charge < 50 { Color::Yellow } else { Color::Gray };
-    let status = Line::from(vec![
-        format!("{speed:<6}").fg(Color::White).add_modifier(Modifier::BOLD),
-        format!(" Сутки {}, {} ", day(view.time), clock(view.time)).fg(Color::Gray),
-        format!(" Кислород {breath} ").fg(breath_color),
-        format!(" Заряд {charge}% ").fg(charge_color),
-        format!(" Горючее {} ", mass(world::propellant_in(&view.module().report.hold))).fg(Color::Gray),
-    ]);
+    spans.extend(gauge("Заряд", charge, 100, format!("{charge}%"), [20, 50]));
+    let fuel = world::propellant_in(&view.module().report.hold);
+    // Без готового горючего жить можно, поэтому красным оно не бывает.
+    spans.extend(gauge("Горючее", fuel.whole_kg() / 1000, FUEL_SCALE, mass(fuel), [0, 10]));
+    frame.render_widget(Line::from(spans), lower);
+    let (text, color) = fleet_state(view);
+    frame.render_widget(Line::from(format!("{text} ").fg(color)).right_aligned(), lower);
+}
+
+/// Показатель со шкалой. Ниже первого порога он красный и вывернут наизнанку: заметно и без цвета.
+fn gauge(name: &str, value: i64, full: i64, text: String, [deadly, bad]: [i64; 2]) -> Vec<Span<'static>> {
+    const CELLS: i64 = 6;
+    let style = match value {
+        _ if value < deadly => Style::new().fg(Color::LightRed).add_modifier(Modifier::REVERSED),
+        _ if value < bad => Style::new().fg(Color::Yellow),
+        _ => Style::new().fg(Color::Gray),
+    };
+    // Пока хоть что-то есть, шкала не пустая.
+    let filled = (value * CELLS + full - 1).div_euclid(full).clamp(0, CELLS) as usize;
+    vec![
+        Span::raw(" "),
+        Span::styled(format!("{name} "), style),
+        "█".repeat(filled).fg(style.fg.unwrap_or_default()),
+        "░".repeat(CELLS as usize - filled).fg(Color::DarkGray),
+        Span::styled(format!(" {text}"), style),
+        Span::raw(" "),
+    ]
+}
+
+/// Все ли корабли в порядке, коротко.
+fn fleet_state(view: &View) -> (String, Color) {
+    let silent = view.ships.iter().filter(|one| !one.in_touch).count();
+    let broken = view.ships.iter().filter(|one| one.in_touch && !one.report.broken.is_empty()).count();
+    match (silent, broken) {
+        (0, 0) => ("Все целы".into(), Color::Gray),
+        (0, _) => (format!("Сломано {broken}"), Color::Yellow),
+        (_, 0) => (format!("Молчит {silent}"), Color::Yellow),
+        _ => (format!("Беда у {}", silent + broken), Color::Yellow),
+    }
+}
+
+/// Нижняя строка: ответ на последнее действие, а без него – какие клавиши работают.
+fn draw_hints(frame: &mut Frame, area: Rect, app: &App) {
+    if let Some(toast) = app.toast() {
+        frame.render_widget(Line::from(format!(" {toast}")).fg(Color::LightYellow), area);
+        return;
+    }
     let fold = if app.expanded { "свернуть" } else { "раскрыть" };
     let hints = if !app.menus.is_empty() {
         "↑↓ выбрать   Enter дальше   Esc назад   Пробел пауза   1-5 скорость времени".to_string()
@@ -368,19 +418,16 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &App, view: &View) {
     } else {
         match app.window {
             Window::Journal => {
-                "S корабли  M модуль  C Церера  T телескоп  R радар  1-5 время  Tab окно  ?  Q".into()
+                "S корабли M модуль C Церера T телескоп R радар O настройки 1-5 время Tab ? Q".into()
             }
-            Window::Map => {
-                format!("←↑↓→ двигать  +/- масштаб  0 к модулю  Enter {fold}  Tab окно  ? помощь")
-            }
+            Window::Map => format!("←↑↓→ двигать  +/- масштаб  0 к модулю  Enter {fold}  Tab окно  ? помощь"),
             Window::Ships => format!("S приказы кораблям  Enter {fold}  Tab окно  1-5 время  ? помощь  Q"),
             Window::Telescope => {
                 format!("←↑↓→ повернуть  +/- увеличение  0 к цели  T навести  Enter {fold}  Tab")
             }
         }
     };
-    let text = vec![status, Line::from(hints.fg(Color::DarkGray))];
-    frame.render_widget(Paragraph::new(text).block(block), area);
+    frame.render_widget(Line::from(format!(" {hints}").fg(Color::DarkGray)), area);
 }
 
 // --- Меню ---
@@ -461,6 +508,34 @@ mod tests {
         App::new(Game::new(812))
     }
 
+    /// Печатает экран после этих клавиш, для разработки: `>` – Enter, `<` – Esc, `|` – Tab, `^v` – стрелки,
+    /// `~` – секунда настоящего времени.
+    /// `KEYS='r+~' SIZE=80x24 SEED=812 cargo test -p asteroid-harvest print_screen -- --ignored --nocapture`
+    #[test]
+    #[ignore = "ничего не проверяет, только печатает экран"]
+    fn print_screen() {
+        let from = |name: &str, or: &str| std::env::var(name).unwrap_or(or.into());
+        let (keys, size, seed) = (from("KEYS", ""), from("SIZE", "80x24"), from("SEED", "812"));
+        let mut app = App::new(Game::new(seed.parse().unwrap()));
+        for key in keys.chars() {
+            let code = match key {
+                '~' => {
+                    (0..20).for_each(|_| app.advance(std::time::Duration::from_millis(50)));
+                    continue;
+                }
+                '>' => KeyCode::Enter,
+                '<' => KeyCode::Esc,
+                '|' => KeyCode::Tab,
+                '^' => KeyCode::Up,
+                'v' => KeyCode::Down,
+                other => KeyCode::Char(other),
+            };
+            app.press(code);
+        }
+        let (width, height) = size.split_once('x').unwrap();
+        println!("{}", rendered(&app, width.parse().unwrap(), height.parse().unwrap()));
+    }
+
     #[test]
     fn small_terminal_asks_to_grow() {
         let text = rendered(&app(), 79, 24);
@@ -475,6 +550,38 @@ mod tests {
         {
             assert!(text.contains(part), "нет «{part}»:\n{text}");
         }
+    }
+
+    /// Две верхние строки экрана.
+    fn header(app: &App) -> String {
+        rendered(app, 80, 24).lines().take(2).collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
+    fn header_is_always_on_top() {
+        let mut app = app();
+        for key in ['s', 'q', 'r', 'r', 'o'] {
+            app.press(KeyCode::Char(key));
+            let text = header(&app);
+            for part in
+                ["×1", "Сутки 1", "Кислород", ">999 сут", "Заряд", "100%", "Горючее", "40 т", "Все целы"]
+            {
+                assert!(text.contains(part), "нет «{part}»:\n{text}");
+            }
+        }
+        app.game = silent_game();
+        assert!(header(&app).contains("Молчит 1"), "{}", header(&app));
+    }
+
+    #[test]
+    fn low_oxygen_is_visible_without_colour() {
+        let low = |value| gauge("Кислород", value, BREATH_SCALE, String::new(), [10, 30]);
+        assert!(low(9)[1].style.add_modifier.contains(Modifier::REVERSED));
+        assert!(!low(10)[1].style.add_modifier.contains(Modifier::REVERSED));
+        assert_eq!(
+            (low(1)[2].content.len() / 3, low(0)[2].content.len(), low(999)[2].content.len() / 3),
+            (1, 0, 6)
+        );
     }
 
     #[test]
