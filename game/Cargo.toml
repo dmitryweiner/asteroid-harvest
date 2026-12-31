@@ -1,8 +1,10 @@
 [package]
 name = "asteroid-harvest"
+description = "A slow console game about a prospector in the asteroid belt (in Russian)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 publish.workspace = true
 
 [dependencies]
@@ -10,3 +12,20 @@ ratatui = "0.30.2"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 world = { package = "asteroid-harvest-world", path = "../world" }
+
+# Пакет для Debian и Ubuntu, его делает scripts/package.sh. Программа статическая, а играть звук ей помогает aplay или play.
+[package.metadata.deb]
+maintainer = "Dmitry Weiner <dmitryweiner@users.noreply.github.com>"
+copyright = "2026 Dmitry Weiner"
+section = "games"
+priority = "optional"
+depends = ""
+recommends = "alsa-utils | sox"
+extended-description = """\
+A slow and scientifically plausible terminal game about a prospector near \
+Ceres: flights take days, most rocks are just rocks, and the oxygen you \
+breathe is also your fuel. The game is in Russian."""
+assets = [
+    ["target/release/asteroid-harvest", "usr/games/", "755"],
+    ["../README.md", "usr/share/doc/asteroid-harvest/", "644"],
+]

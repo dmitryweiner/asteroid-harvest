@@ -28,6 +28,16 @@ const SAVE_EVERY: Duration = Duration::from_secs(60);
 const LONGEST_STEP: Duration = Duration::from_millis(250);
 
 fn main() -> io::Result<()> {
+    match std::env::args().nth(1).as_deref() {
+        None => {}
+        Some("--version") => {
+            println!("asteroid-harvest {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Some(other) => {
+            return Err(io::Error::other(format!("не знаю ключа {other}. Есть только --version")));
+        }
+    }
     let path = save::default_path()?;
     let mut app = match save::load(&path)? {
         Some(game) => App::resumed(game),

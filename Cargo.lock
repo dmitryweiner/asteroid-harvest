@@ -43,7 +43,7 @@ dependencies = [
 
 [[package]]
 name = "asteroid-harvest"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "asteroid-harvest-world",
  "ratatui",
@@ -53,7 +53,7 @@ dependencies = [
 
 [[package]]
 name = "asteroid-harvest-world"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rand_chacha",
  "serde",
