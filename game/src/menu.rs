@@ -637,28 +637,34 @@ fn how_to_make(view: &View, lack: Mass) -> String {
 fn module_page(view: &View) -> Menu {
     let module = view.module();
     let mut menu = Menu { ship: Some(module.id), ..Menu::new("Модуль") };
-    let store: Vec<String> = module.report.hold.iter().map(|(good, mass)| amount(good, mass)).collect();
-    menu.say(format!("Склад: {}.", store.join(", ")));
     let hold = &module.report.hold;
-    let ready = mass(propellant_in(hold));
-    let raw = fuel_from_raw(hold);
-    let more = if raw < Mass::kg(1) {
-        let missing = if hold[Good::Water].is_zero() { Good::Water } else { Good::Hydrocarbons };
-        format!("Больше не сделать: нет {}", genitive(missing))
-    } else {
-        let time = duration(raw.times(fuel_per_day().per_second_of_day()));
-        format!("Из сырья выйдет ещё {}, это {time} работы", mass(raw))
+    // Каждый товар всегда на своей строке, даже если его нет: так глаз находит число сразу.
+    let row = |label: &str, value: Mass| {
+        format!("{label:<15}{:>8}", if value < Mass::kg(1) { "нет".into() } else { mass(value) })
     };
-    menu.say(format!("Горючего готово {ready}. {more}."));
+    for what in Good::ALL {
+        menu.say(row(&capitalize(good(what)), hold[what]));
+    }
+    menu.say("");
+    menu.say(row("Готово горючего", propellant_in(hold)));
+    let raw = fuel_from_raw(hold);
+    let why = if raw >= Mass::kg(1) {
+        format!("за {}", duration(raw.times(fuel_per_day().per_second_of_day())))
+    } else {
+        let missing = if hold[Good::Water] < Mass::kg(1) { Good::Water } else { Good::Hydrocarbons };
+        format!("мало {}", genitive(missing))
+    };
+    menu.say(format!("{}  {why}", row("Ещё из сырья", raw)));
     let parts: Vec<String> = Node::ALL
         .into_iter()
         .filter(|part| module.report.parts.count(*part) > 0)
         .map(|part| format!("{} {}", node(part), module.report.parts.count(part)))
         .collect();
-    menu.say(format!("Запчасти: {}.", if parts.is_empty() { "нет".into() } else { parts.join(", ") }));
-    if let Some(printing) = &view.base.printing {
-        menu.say(format!("Печатается {}, ещё {}.", node(printing.node), duration(printing.left)));
-    }
+    menu.say(if parts.is_empty() {
+        row("Запчасти", Mass::ZERO)
+    } else {
+        format!("Запчасти: {}", parts.join(", "))
+    });
     let mark = |mode| if view.base.processor == mode { "●" } else { "○" };
     for (mode, label) in [
         (Processor::Fuel, "Переработчик: вода и углеводороды → горючее"),
@@ -667,7 +673,10 @@ fn module_page(view: &View) -> Menu {
     ] {
         menu.add(format!("{} {label}", mark(mode)), Choice::Tweak(Command::SetProcessor(mode)));
     }
-    menu.open("Напечатать запчасть…", Page::Print);
+    let printing = view.base.printing.as_ref().map_or(String::new(), |printing| {
+        format!(" Сейчас: {}, ещё {}", node(printing.node), duration(printing.left))
+    });
+    menu.open(format!("Напечатать запчасть…{printing}"), Page::Print);
     menu.open("Починить модуль…", Page::Repair(module.id));
     menu.open("Лететь…", Page::Fly(module.id));
     menu.open("Поделиться зарядом…", Page::Charge(module.id));
@@ -1002,11 +1011,21 @@ mod tests {
         assert!(!text(&trip(&game), &game).contains("Не хватает"));
     }
 
+    /// Строка окна модуля про это, без лишних пробелов.
+    fn module_row(game: &Game, label: &str) -> String {
+        let page = text(&Page::Module, game);
+        let row = page.lines().find(|line| line.starts_with(label));
+        row.unwrap_or_else(|| panic!("нет «{label}»:\n{page}"))
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
     #[test]
     fn module_page_counts_ready_fuel() {
         let mut game = Game::new(812);
-        let page = text(&Page::Module, &game);
-        assert!(page.contains("Горючего готово 40 т. Больше не сделать: нет воды."), "{page}");
+        assert_eq!(module_row(&game, "Готово горючего"), "Готово горючего 40 т");
+        assert_eq!(module_row(&game, "Ещё из сырья"), "Ещё из сырья нет мало воды");
         let (ship, rock) = (game.view().ships[1].id, game.view().rocks[0].chart.rock);
         for good in [Good::Water, Good::Hydrocarbons] {
             let order = Order::Mine { rock, good, amount: Mass::tons(5), deliver: Depot::Home };
@@ -1014,7 +1033,24 @@ mod tests {
             game.speed = 4;
             game.advance(Duration::from_secs(4 * 24));
         }
+        let more = module_row(&game, "Ещё из сырья");
+        assert!(more.starts_with("Ещё из сырья 5,5 т за 4 сут"), "{more}");
+    }
+
+    #[test]
+    fn module_page_gives_every_good_its_own_row() {
+        let mut game = Game::new(812);
         let page = text(&Page::Module, &game);
-        assert!(page.contains("Из сырья выйдет ещё 5,5 т, это 4 сут"), "{page}");
+        let rows: Vec<&str> = page.lines().take(Good::ALL.len()).collect();
+        let labels = ["Железо", "Никель", "Углеводороды", "Вода", "Метан", "Кислород"];
+        for (row, label) in rows.iter().zip(labels) {
+            assert!(row.starts_with(label), "{page}");
+            assert_eq!(row.chars().count(), rows[0].chars().count(), "числа в столбик:\n{page}");
+        }
+        assert_eq!(module_row(&game, "Вода"), "Вода нет");
+        assert_eq!(module_row(&game, "Железо"), "Железо 70 кг");
+        game.execute(Command::Print(Node::Drill)).unwrap();
+        let menu = build(&Page::Module, &game, &Settings::default());
+        assert!(menu.items.iter().any(|item| item.label.contains("Сейчас: бур, ещё 4 сут")));
     }
 }
