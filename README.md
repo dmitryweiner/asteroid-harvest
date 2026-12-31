@@ -41,8 +41,8 @@ cargo run --release
 | `?` | помощь |
 | `Q` | выйти, игра сохранится |
 
-Русскую раскладку переключать не нужно. Игра сохраняется сама в `~/.local/share/asteroid-harvest/save.json`
-(или туда, куда указывает `ASTEROID_HARVEST_SAVE`). Когда старатель погибает, сохранение стирается, а
+Русскую раскладку переключать не нужно. Игра сохраняется сама в `~/.local/share/asteroid-harvest/save.json`,
+а на Windows – в `%APPDATA%\asteroid-harvest\save.json` (или туда, куда указывает `ASTEROID_HARVEST_SAVE`). Когда старатель погибает, сохранение стирается, а
 настройки остаются: они рядом, в `settings.json`.
 
 ## Документы
