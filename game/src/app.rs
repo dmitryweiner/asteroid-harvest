@@ -3,12 +3,13 @@
 use std::time::Duration;
 
 use ratatui::crossterm::event::KeyCode;
-use world::{Command, Defence, HOUR, News, RockId, Time};
+use world::{Body, Command, Defence, HOUR, News, RockId, Time};
 
 use crate::format;
 use crate::game::{Game, Heard, SPEEDS};
 use crate::journal::{hidden, refusal};
 use crate::menu::{self, Choice, Page};
+use crate::planets;
 use crate::radar::RadarEye;
 use crate::settings::Settings;
 use crate::sky::SkyEye;
@@ -36,7 +37,9 @@ pub struct App {
     /// Радар открывается поверх всех окон.
     pub radar: RadarEye,
     /// Снимок астероида открывается поверх всех окон, когда телескоп закончит.
-    pub picture: Option<RockId>,
+    pub picture: Option<Picture>,
+    /// Снимок планеты ждёт, пока старатель закроет меню: второй раз его взять негде.
+    waiting: Option<Body>,
     /// Какой корабль выбран в раскрытом окне «Корабли».
     pub ship: usize,
     /// Настоящее время без пауз: по нему движутся рисунки.
@@ -49,6 +52,13 @@ pub struct App {
     slowed: Option<Time>,
     /// Старатель погиб.
     pub over: bool,
+}
+
+/// Чей снимок на экране.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Picture {
+    Rock(RockId),
+    Body(Body),
 }
 
 /// Чего хочет игрок от самой программы.
@@ -71,6 +81,7 @@ impl App {
             sky: SkyEye::default(),
             radar: RadarEye::default(),
             picture: None,
+            waiting: None,
             ship: 0,
             clock: Duration::ZERO,
             settings: Settings::default(),
@@ -129,17 +140,29 @@ impl App {
             if let Some(cue) = Cue::of(&heard).filter(|_| !unheard) {
                 self.sound(cue);
             }
+            if let Heard::News(News::BodySeen { body }) = heard {
+                self.waiting = Some(body);
+                if !self.menus.is_empty() || self.radar.open {
+                    self.say(format!("{} в кадре. Снимок откроется, когда закончите", planets::name(body)));
+                }
+            }
             if let Heard::News(News::RockSeen { rock } | News::SpectrumTaken { rock, .. }) = heard {
                 if self.menus.is_empty() && !self.radar.open {
-                    self.picture = Some(rock);
+                    self.picture = Some(Picture::Rock(rock));
                 } else {
                     // Не отбираем экран у того, кто занят.
                     self.say(format!("Снимок {} готов, он в меню астероида: T", format::rock(rock)));
                 }
             }
         }
+        if self.menus.is_empty()
+            && !self.radar.open
+            && let Some(body) = self.waiting.take()
+        {
+            self.picture = Some(Picture::Body(body));
+        }
         // Камень мог уйти из области и из каталога, пока на него смотрели.
-        if self.picture.is_some_and(|rock| self.game.view().rock(rock).is_none()) {
+        if matches!(self.picture, Some(Picture::Rock(rock)) if self.game.view().rock(rock).is_none()) {
             self.picture = None;
         }
     }
@@ -207,9 +230,16 @@ impl App {
                 // То, что в прицеле, открывается сразу, а Esc ведёт к полному списку.
                 if self.window == Window::Telescope
                     && !self.radar.open
-                    && let Some(rock) = self.sky.aimed(&self.game.view()).and_then(|thing| thing.rock)
+                    && let Some(thing) = self.sky.aimed(&self.game.view())
                 {
-                    self.open(Page::LookAt(rock));
+                    if let Some(rock) = thing.rock {
+                        self.open(Page::LookAt(rock));
+                    } else if let Some(body) = thing.body.filter(|_| self.sky.is_turned()) {
+                        self.open(Page::Bodies);
+                        if let Some(top) = self.menus.last_mut() {
+                            top.1 = Body::ALL.iter().position(|one| *one == body).unwrap_or(0);
+                        }
+                    }
                 }
             }
             KeyCode::Char('o') => self.open(Page::Settings),
@@ -365,8 +395,9 @@ impl App {
             Choice::Show(rock) => {
                 self.menus.clear();
                 self.radar.open = false;
-                self.picture = Some(rock);
+                self.picture = Some(Picture::Rock(rock));
             }
+            Choice::Explain(text) => self.say(text),
             Choice::Switch(what) => {
                 self.settings.switch(what);
                 // Записей на экране стало больше или меньше: прежнее место уже не то.
@@ -515,6 +546,7 @@ mod tests {
             Page::Telescope,
             Page::Help,
             Page::SellGood,
+            Page::ThrowGood,
             Page::Defence,
         ];
         let mut seen = 0;
@@ -614,7 +646,7 @@ mod tests {
             app.advance(Duration::from_secs(3));
         };
         look(&mut app);
-        assert_eq!(app.picture, Some(rock));
+        assert_eq!(app.picture, Some(Picture::Rock(rock)));
         app.press(KeyCode::Esc);
         assert_eq!(app.picture, None);
 
@@ -625,11 +657,64 @@ mod tests {
         assert!(app.toast().unwrap().contains("Снимок"));
         app.menus = vec![(Page::LookAt(rock), 0)];
         pick(&mut app, "Посмотреть снимок");
-        assert_eq!(app.picture, Some(rock));
+        assert_eq!(app.picture, Some(Picture::Rock(rock)));
 
         // Чужая клавиша закрывает снимок и делает своё дело.
         type_keys(&mut app, "s");
         assert_eq!((app.picture, app.menus.len()), (None, 1));
+    }
+
+    #[test]
+    fn planets_are_admired_from_the_keyboard() {
+        let mut app = app();
+        type_keys(&mut app, "t");
+        pick(&mut app, "Просто посмотреть");
+        pick(&mut app, "Земля");
+        assert_eq!(app.game.view().base.telescope.unwrap().look, Look::Body(Body::Earth));
+        app.game.speed = 4;
+        app.advance(Duration::from_secs(1));
+        assert_eq!(app.picture, Some(Picture::Body(Body::Earth)));
+        assert!(app.game.journal.entries().iter().any(|entry| entry.text.starts_with("Земля. ")));
+
+        // Занятому снимок не мешает, но и не теряется.
+        app.press(KeyCode::Esc);
+        app.game.execute(Command::Observe(Look::Body(Body::Saturn))).unwrap();
+        type_keys(&mut app, "m");
+        app.advance(Duration::from_secs(1));
+        assert_eq!(app.picture, None);
+        app.press(KeyCode::Esc);
+        app.advance(Duration::ZERO);
+        assert_eq!(app.picture, Some(Picture::Body(Body::Saturn)));
+    }
+
+    #[test]
+    fn planet_behind_the_sun_is_explained() {
+        let mut app = app();
+        // Без кислорода столько не прожить, поэтому просто переводим часы у сохранения.
+        let mut save = serde_json::to_value(&app.game).unwrap();
+        save["world"]["time"] = (355 * world::DAY).into();
+        app.game = serde_json::from_value(save).unwrap();
+        type_keys(&mut app, "t");
+        pick(&mut app, "Просто посмотреть");
+        let menu = menu::build(&Page::Bodies, &app.game, &app.settings);
+        assert!(menu.items[3].label.contains("рядом Солнце, покажется через"), "{}", menu.items[3].label);
+        pick(&mut app, "Земля");
+        assert!(app.toast().unwrap().contains("почти на Солнце"));
+        assert!(app.game.view().base.telescope.is_none());
+    }
+
+    #[test]
+    fn t_opens_the_aimed_planet_only_if_the_telescope_was_turned() {
+        let mut app = app();
+        app.window = Window::Telescope;
+        type_keys(&mut app, "t");
+        assert_eq!(app.menus.len(), 1, "сам телескоп смотрит на Цереру, а нужен список");
+        app.menus.clear();
+        for key in [KeyCode::Right, KeyCode::Left] {
+            app.press(key);
+        }
+        type_keys(&mut app, "t");
+        assert_eq!(app.menus.last(), Some(&(Page::Bodies, 0)));
     }
 
     #[test]

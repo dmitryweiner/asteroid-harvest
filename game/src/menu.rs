@@ -5,15 +5,17 @@ use world::balance::{
     CAST_IRON, CAST_SLUGS, CAST_TIME, HARVESTER_HOLD, LASER_ENERGY, LASER_RANGE, PENSION, PRINT_COST,
     PRINT_TIME, SLUG_RANGE, SOS_BREATH_DAYS, SOS_COST, SOS_WAIT, SPECTRUM_RANGE, SURVEY_RANGE, price,
 };
+use world::{BALLAST, after_processing, ballast_to_throw};
 use world::{
-    Command, DAY, Defence, Depot, Destination, Good, Guard, Location, Look, Mass, Node, Order, Place, Point,
-    Processor, Purchase, RaidPhase, RaidView, RockId, RockKind, RockView, ShipId, ShipKind, ShipView, Stock,
-    View, fuel_from_raw, fuel_per_day, propellant_in, raw_for_fuel,
+    Body, Command, DAY, Defence, Depot, Destination, Good, Guard, Location, Look, Mass, Node, Order, Place,
+    Point, Processor, Purchase, RaidPhase, RaidView, RockId, RockKind, RockView, ShipId, ShipKind, ShipView,
+    Stock, View, fuel_from_raw, fuel_per_day, propellant_in, raw_for_fuel,
 };
 
 use crate::format::*;
 use crate::game::{Game, ME};
 use crate::journal::days;
+use crate::planets;
 use crate::rock_picture;
 use crate::settings::{Settings, Switch, Volume};
 
@@ -42,11 +44,16 @@ pub enum Page {
     Ceres,
     BuyGood(Good),
     SellGood,
+    /// Выбросить со склада модуля: что и сколько.
+    ThrowGood,
+    ThrowAmount(Good),
     Sos,
     /// Пушки, дежурный приказ и бой.
     Defence,
     Telescope,
     LookAt(RockId),
+    /// Церера и планеты.
+    Bodies,
     Help,
     HelpAbout(usize),
     Settings,
@@ -63,6 +70,8 @@ pub enum Choice {
     Switch(Switch),
     /// Показать снимок астероида.
     Show(RockId),
+    /// Сделать этого сейчас нельзя, но объяснить можно.
+    Explain(String),
     Close,
 }
 
@@ -277,6 +286,8 @@ pub fn build(page: &Page, game: &Game, settings: &Settings) -> Menu {
             }
             menu
         }
+        Page::ThrowGood => throw_good(view),
+        Page::ThrowAmount(what) => throw_amount(view, *what),
         Page::SellGood => {
             let mut menu = Menu::new("Продать со склада модуля");
             for (what, all) in view.module().report.hold.iter() {
@@ -294,6 +305,7 @@ pub fn build(page: &Page, game: &Game, settings: &Settings) -> Menu {
         Page::Sos => sos_page(view),
         Page::Defence => defence_page(view),
         Page::Telescope => telescope_page(view),
+        Page::Bodies => bodies_page(view),
         Page::LookAt(id) => {
             let mut menu = Menu::new(rock(*id));
             if let Some(rock) = view.rock(*id) {
@@ -627,7 +639,7 @@ fn fuel_lines(view: &View, one: &ShipView, estimate: &world::Estimate) -> Vec<St
         return lines;
     }
     lines.push(format!("Не хватает {}!", mass_up(lack)));
-    if !one.report.hold.is_empty() && one.home {
+    if !one.report.hold.is_empty() && one.home && !by_module {
         lines.push(format!(
             "В трюме {}, и всё это полетит с ним. Если сначала выгрузить, хватит {}.",
             cargo(one),
@@ -637,10 +649,73 @@ fn fuel_lines(view: &View, one: &ShipView, estimate: &world::Estimate) -> Vec<St
     if let Some(excess) = one.excess {
         lines.push(format!("Выбросьте лишнее, это есть в меню комбайна: {}.", mass_up(excess)));
     }
-    if by_module || one.home {
+    let advice = if by_module { throw_advice(view) } else { Vec::new() };
+    if !advice.is_empty() {
+        // Добывать ещё сырья бесполезно: оно тоже весит.
+        lines.extend(advice);
+        lines.push("Это в меню модуля: «Выбросить со склада».".into());
+    } else if by_module || one.home {
         lines.push(how_to_make(view, lack));
     }
     lines
+}
+
+/// Сколько выбросить модулю, чтобы взлететь сейчас и после переработки сырья. Пусто – не поможет или не надо.
+fn throw_advice(view: &View) -> Vec<String> {
+    let report = &view.module().report;
+    let parts = report.parts.mass();
+    let Some(now) = ballast_to_throw(&report.hold, parts) else { return Vec::new() };
+    let mut lines = vec![format!("Склад слишком тяжёлый. Чтобы улететь сейчас, выбросьте {}.", mass_up(now))];
+    let raw = fuel_from_raw(&report.hold);
+    if raw >= Mass::tons(1) {
+        let time = duration(raw.times(fuel_per_day().per_second_of_day()));
+        let later = match ballast_to_throw(&after_processing(&report.hold), parts) {
+            Some(later) => format!("хватит выбросить {}", mass_up(later)),
+            None => "выбрасывать ничего не придётся".into(),
+        };
+        lines.push(format!("Если сначала сделать горючее из сырья ({time}), {later}."));
+    }
+    lines
+}
+
+fn throw_good(view: &View) -> Menu {
+    let mut menu = Menu::new("Выбросить со склада");
+    let advice = throw_advice(view);
+    if advice.is_empty() {
+        menu.say("Расход горючего зависит от массы, а модуль везёт с собой весь склад.");
+    }
+    for line in advice {
+        menu.say(line);
+    }
+    menu.say("Метан и кислород здесь не выбросить: это горючее и воздух.");
+    let hold = &view.module().report.hold;
+    for what in BALLAST.into_iter().filter(|what| hold[*what] >= Mass::kg(1)) {
+        menu.open(format!("{:<14}{:>9}", capitalize(good(what)), mass(hold[what])), Page::ThrowAmount(what));
+    }
+    menu
+}
+
+fn throw_amount(view: &View, what: Good) -> Menu {
+    let mut menu = Menu::new(format!("Выбросить: {}", good(what)));
+    let report = &view.module().report;
+    let all = report.hold[what];
+    menu.say(format!("На складе {}. Обратно не вернуть. Справа – сколько за это дала бы Церера.", mass(all)));
+    let mut add = |label: String, load: Mass, tail: &str| {
+        let income = money(price(what).sell * load.whole_kg() / 100);
+        let throw = Command::Throw { good: what, mass: load };
+        menu.add(format!("{label:<10}{income:>12}{tail}"), Choice::Do(throw));
+    };
+    let excess = ballast_to_throw(&report.hold, report.parts.mass());
+    if let Some(excess) = excess.filter(|excess| *excess <= all) {
+        add(mass_up(excess), excess, "   и горючего хватит на перелёт");
+    }
+    for load in [1, 5, 10, 20, 50].map(Mass::tons).into_iter().filter(|load| *load < all) {
+        add(mass(load), load, "");
+    }
+    if all >= Mass::kg(1) {
+        add("всё".into(), all, "");
+    }
+    menu
 }
 
 /// Как получить ещё столько горючего.
@@ -764,6 +839,7 @@ fn module_page(view: &View) -> Menu {
     menu.head(Section::new("Модуль", (String::new(), Color::Gray)));
     menu.open("Лететь…", Page::Fly(module.id));
     menu.open("Поделиться зарядом…", Page::Charge(module.id));
+    menu.open("Выбросить со склада…", Page::ThrowGood);
     menu.open("Сигнал бедствия…", Page::Sos);
     menu.open("Защита от пиратов…", Page::Defence);
     if module.report.location == Location::At(Place::Ceres) {
@@ -1026,6 +1102,35 @@ fn mine_good(view: &View, ship: ShipId, id: RockId) -> Menu {
     menu
 }
 
+/// Небесные тела в порядке `Body::ALL`.
+fn bodies_page(view: &View) -> Menu {
+    let mut menu = Menu::new("Просто посмотреть");
+    menu.say("Пользы никакой, зато красиво. Снимок будет готов через час.");
+    for body in Body::ALL {
+        let name = planets::name(body);
+        let Some(sight) = planets::sight(view, body) else {
+            menu.add(
+                format!("{name:<10} вы на ней"),
+                Choice::Explain("Выйдите наружу и посмотрите под ноги".into()),
+            );
+            continue;
+        };
+        let away = distance(sight.distance);
+        if sight.is_hidden() {
+            let wait = match planets::days_hidden(view, body) {
+                Some(left) => format!("рядом Солнце, покажется через {}", days(left)),
+                None => "рядом Солнце, не видно".into(),
+            };
+            let why = Choice::Explain("Туда нельзя: телескоп смотрел бы почти на Солнце".into());
+            menu.add(format!("{name:<10}{away:>13}   {wait}"), why);
+        } else {
+            let label = format!("{name:<10}{away:>13}   освещено {}%", sight.lit());
+            menu.add(label, Choice::Do(Command::Observe(Look::Body(body))));
+        }
+    }
+    menu
+}
+
 fn telescope_page(view: &View) -> Menu {
     let mut menu = Menu::new("Телескоп");
     if let Some(watch) = &view.base.telescope {
@@ -1038,6 +1143,7 @@ fn telescope_page(view: &View) -> Menu {
         let label = format!("Тепловой: где {} и жив ли он (6 ч)", ship(one));
         menu.add(label, Choice::Do(Command::Observe(Look::Thermal(one.id))));
     }
+    menu.open("Просто посмотреть: Церера, Земля и другие (1 ч)…", Page::Bodies);
     for one in rocks_by_distance(view) {
         menu.open(rock_line(view, one), Page::LookAt(one.chart.rock));
     }
@@ -1050,6 +1156,7 @@ pub fn look(view: &View, look: Look) -> String {
         Look::Spectrum(id) => format!("{}, состав", rock(id)),
         Look::Thermal(id) => view.ship(id).map_or("корабль".into(), |one| ship(one).to_string()),
         Look::Survey => "обзор неба".into(),
+        Look::Body(body) => planets::name(body).into(),
     }
 }
 
@@ -1207,6 +1314,35 @@ mod tests {
         let items = build(&Page::Module, game, &Settings::default()).items;
         let item = items.into_iter().find(|item| item.label.contains(text)).unwrap();
         item.label.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn heavy_module_is_told_what_to_throw() {
+        let mut save = serde_json::to_value(Game::new(812)).unwrap();
+        let tons = 1_000_000_000_000_i64;
+        save["world"]["ships"][0]["hold"][Good::Hydrocarbons as usize] = (110 * tons).into();
+        save["world"]["ships"][0]["hold"][Good::Water as usize] = (20 * tons).into();
+        let mut game: Game = serde_json::from_value(save).unwrap();
+        let ship = game.view().module().id;
+        let order = Order::Fly { to: Destination::Ceres };
+        let fly = Page::Confirm(ship, order.clone(), false);
+        let advice = text(&fly, &game);
+        for part in ["Не хватает", "Чтобы улететь сейчас, выбросьте", "Если сначала", "Выбросить со склада"]
+        {
+            assert!(advice.contains(part), "нет «{part}»:\n{advice}");
+        }
+        assert!(!advice.contains("добудьте") && !advice.contains("выгрузить"), "{advice}");
+
+        game.execute(Command::Order { ship, order, repeat: false }).unwrap();
+        game.advance(Duration::from_secs(1));
+        assert!(game.journal.entries().last().unwrap().text.contains("Если выбросить"));
+
+        let menu = build(&Page::ThrowAmount(Good::Hydrocarbons), &game, &Settings::default());
+        assert!(menu.items[0].label.contains("хватит на перелёт"), "{}", menu.items[0].label);
+        let Choice::Do(throw) = menu.items[0].choice.clone() else { panic!() };
+        game.execute(throw).unwrap();
+        assert!(!text(&fly, &game).contains("Не хватает"));
+        assert!(throw_advice(&game.view()).is_empty());
     }
 
     #[test]

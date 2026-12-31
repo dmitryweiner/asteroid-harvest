@@ -43,8 +43,10 @@ pub fn distance(metres: i64) -> String {
         format!("{km} км")
     } else if km < 1_000_000 {
         format!("{} тыс. км", km / 1000)
-    } else {
+    } else if km < 1_000_000_000 {
         format!("{} млн км", tenths(km / 100_000))
+    } else {
+        format!("{} млрд км", tenths(km / 100_000_000))
     }
 }
 

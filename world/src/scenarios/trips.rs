@@ -207,3 +207,42 @@ fn cargo_in_the_hold_makes_the_trip_dearer_until_it_is_unloaded() {
     assert_eq!(world.ships[MODULE].hold[Good::Water], Mass::tons(9));
     assert_eq!(world.estimate(ME, ship, &fly).unwrap().fuel, empty.fuel);
 }
+
+#[test]
+fn heavy_module_flies_after_throwing_the_ballast() {
+    // Так застрял автор: углеводородов столько, что горючего не хватает, а комбайн далеко и сломан.
+    let mut world = world();
+    world.ships[MODULE].hold[Good::Hydrocarbons] = Mass::tons(110);
+    world.ships[MODULE].hold[Good::Nickel] = Mass::tons(5);
+    world.ships[MODULE].hold[Good::Water] = Mass::tons(20);
+    let parts = world.ships[MODULE].parts.mass();
+    let fly = |world: &mut World| {
+        order(world, MODULE, Order::Fly { to: Destination::Ceres }, false);
+        world.tick();
+        !matches!(world.ships[MODULE].location, Location::At(_))
+    };
+    assert!(!fly(&mut world));
+
+    let throw = |good, mass| Command::Throw { good, mass };
+    let excess = ballast_to_throw(&world.ships[MODULE].hold, parts).unwrap();
+    // После переработки выбрасывать меньше: сырьё станет горючим.
+    let later = ballast_to_throw(&after_processing(&world.ships[MODULE].hold), parts).unwrap();
+    assert!(later + Mass::tons(20) < excess, "{later:?} {excess:?}");
+    assert_eq!(world.execute(ME, throw(Good::Oxygen, excess)), Err(Refusal::Vital));
+    assert_eq!(world.execute(ME, throw(Good::Methane, excess)), Err(Refusal::Vital));
+
+    world.execute(ME, throw(Good::Hydrocarbons, excess - Mass::tons(1))).unwrap();
+    assert!(!fly(&mut world), "тонны ещё не хватает");
+    world.execute(ME, throw(Good::Hydrocarbons, Mass::tons(1))).unwrap();
+    assert_eq!(ballast_to_throw(&world.ships[MODULE].hold, parts), None);
+    assert!(fly(&mut world));
+    world.ships[MODULE].hold[Good::Iron] = Mass::ZERO;
+    assert_eq!(world.execute(ME, throw(Good::Iron, Mass::tons(1))), Err(Refusal::Nothing));
+}
+
+#[test]
+fn ballast_does_not_help_without_propellant() {
+    let mut hold = Stock::default();
+    hold[Good::Hydrocarbons] = Mass::tons(5);
+    assert_eq!(ballast_to_throw(&hold, Mass::ZERO), None);
+}

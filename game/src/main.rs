@@ -5,6 +5,8 @@ mod format;
 mod game;
 mod journal;
 mod menu;
+mod planet_picture;
+mod planets;
 mod portrait;
 mod radar;
 mod rock_picture;

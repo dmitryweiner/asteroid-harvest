@@ -3,7 +3,7 @@
 # Снимает настоящую игру в настоящем терминале, партии готовит тест print_screen. Настоящее сохранение не трогает.
 # Нужны vhs (brew install vhs), python3 с Pillow и шрифт Menlo, то есть Mac.
 #
-#   scripts/screenshots.sh              все снимки, около двух с половиной минут
+#   scripts/screenshots.sh              все снимки, около трёх минут
 #   scripts/screenshots.sh main radar   только эти
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -88,7 +88,10 @@ shot main "$trip"
 shot order '' 'Type "s"' Down Enter Enter Enter Enter 'Down 4' Enter 'Down 2' Enter
 shot module "$start$(hours 20)sv>>>>vv>>>$(hours 90)mvvv>>$(hours 40)" 'Type "m"'
 shot map "$trip" Tab Enter
-shot telescope "$trip" 'Type "t"' 'Down 4'
-shot rock "$trip" 'Type "t"' 'Down 4' Enter 'Down 2' Enter
+shot telescope "$trip" 'Type "t"' 'Down 5'
+shot rock "$trip" 'Type "t"' 'Down 5' Enter 'Down 2' Enter
+# Час на ×3600 – секунда, снимок откроется сам.
+shot earth "$trip" 'Type "t"' 'Down 2' Enter 'Down 3' Enter 'Type "5"' 'Sleep 1500ms' 'Type "1"'
+shot saturn "$trip" 'Type "t"' 'Down 2' Enter 'Down 6' Enter 'Type "5"' 'Sleep 1500ms' 'Type "1"'
 shot radar "$trip#4~~~~~~4~~~" 'Type "r"' 'Type "-"'
 shot defence "$trip#4~~~~~~4~~~~3~~~~~~~~" 'Type "b"' Enter

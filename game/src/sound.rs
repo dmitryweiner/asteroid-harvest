@@ -82,6 +82,7 @@ impl Cue {
             News::RockSeen { .. }
             | News::SpectrumTaken { .. }
             | News::RockGone { .. }
+            | News::BodySeen { .. }
             | News::HeatSeen { .. }
             | News::Surveyed { .. } => Cue::Telescope,
             News::LowReturnFuel { .. }

@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::ceres::Purchase;
+use crate::charts::Body;
 use crate::goods::{Good, Node, Stock};
 use crate::pirates::Threat;
 use crate::rocks::{RockId, RockKind};
@@ -156,6 +157,10 @@ pub enum News {
     SpectrumTaken {
         rock: RockId,
         kind: RockKind,
+    },
+    /// Рассмотрели Цереру или планету.
+    BodySeen {
+        body: Body,
     },
     /// Камень ушёл из окрестностей Цереры.
     RockGone {

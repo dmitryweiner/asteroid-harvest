@@ -9,11 +9,13 @@ use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Widget, Wrap};
 use world::balance::PENSION;
 use world::{Location, Look, Place, Point, RaidPhase, ShipKind, ShipView, View};
 
-use crate::app::App;
+use crate::app::{App, Picture};
 use crate::format::*;
 use crate::game::SPEEDS;
 use crate::journal::{Entry, PIRATES, Tone};
 use crate::menu::{self, Section};
+use crate::planet_picture;
+use crate::planets;
 use crate::portrait::{self, Size};
 use crate::radar;
 use crate::rock_picture;
@@ -43,13 +45,24 @@ pub fn draw(frame: &mut Frame, app: &App) {
     let [header, top, bottom] =
         Layout::vertical([Constraint::Length(2), Constraint::Fill(1), Constraint::Length(1)]).areas(area);
     draw_header(frame, header, app, view);
-    if let Some(one) = app.picture.and_then(|id| view.rock(id)) {
-        let block = panel(format!("Снимок: {}", rock(one.chart.rock)))
+    if let Some(picture) = app.picture {
+        let title = match picture {
+            Picture::Rock(id) => rock(id),
+            Picture::Body(body) => planets::name(body).into(),
+        };
+        let block = panel(format!("Снимок: {title}"))
             .border_type(BorderType::Double)
             .border_style(Style::new().fg(Color::White));
         let inner = block.inner(top);
         frame.render_widget(block, top);
-        rock_picture::draw(frame, inner, view, one, app.clock);
+        match picture {
+            Picture::Rock(id) => {
+                if let Some(one) = view.rock(id) {
+                    rock_picture::draw(frame, inner, view, one, app.clock);
+                }
+            }
+            Picture::Body(body) => planet_picture::draw(frame, inner, view, body, app.clock),
+        }
     } else if app.radar.open {
         let block = panel(format!("Радар, до {}", distance(app.radar.range())))
             .border_type(BorderType::Double)
@@ -336,7 +349,7 @@ fn draw_telescope(frame: &mut Frame, inner: Rect, app: &App, view: &View) {
     let mut lines = Vec::new();
     if let Some(watch) = &view.base.telescope {
         let band = match watch.look {
-            Look::Visible(_) | Look::Survey => "видимый",
+            Look::Visible(_) | Look::Survey | Look::Body(_) => "видимый",
             Look::Spectrum(_) => "спектр",
             Look::Thermal(_) => "тепловой",
         };
@@ -352,6 +365,13 @@ fn draw_telescope(frame: &mut Frame, inner: Rect, app: &App, view: &View) {
         Some(thing) => {
             let away = thing.distance.map_or(String::new(), |away| format!(", {}", distance(away)));
             lines.push(Line::from(vec![thing.name.fg(Color::White), away.into()]));
+            // О Церере, на которую телескоп смотрит сам, это не говорим: там T открывает список.
+            if let Some(body) = thing.body.filter(|_| app.sky.is_turned()) {
+                let hidden = planets::sight(view, body).is_some_and(|sight| sight.is_hidden());
+                lines.push(Line::from(
+                    if hidden { "рядом Солнце" } else { "T – рассмотреть" }.fg(Color::DarkGray),
+                ));
+            }
             if let Some(one) = thing.rock.and_then(|id| view.rock(id)) {
                 lines.push(Line::from(rock_kind(one.chart.kind)));
                 lines.push(Line::from(format!("видели {}", menu::seen(view, one))));
@@ -359,7 +379,7 @@ fn draw_telescope(frame: &mut Frame, inner: Rect, app: &App, view: &View) {
             }
         }
     }
-    if view.base.telescope.is_none() && lines.len() < 3 {
+    if view.base.telescope.is_none() && lines.len() < 2 {
         lines.push(Line::from("T – навести".fg(Color::DarkGray)));
     }
     let mut text = Buffer::empty(data);
@@ -659,14 +679,18 @@ mod tests {
                 }
                 // Снимок следующего камня с известным составом, будто его уже изучили.
                 '!' => {
-                    let next = app.picture.map_or(1, |now| {
-                        app.game.view().rocks.iter().position(|one| one.chart.rock == now).unwrap() + 1
-                    });
-                    let rock = app.game.view().rocks[next].chart.rock;
+                    let rocks = app.game.view().rocks;
+                    let next = match app.picture {
+                        Some(Picture::Rock(now)) => {
+                            rocks.iter().position(|one| one.chart.rock == now).unwrap() + 1
+                        }
+                        _ => 1,
+                    };
+                    let rock = rocks[next].chart.rock;
                     app.game.execute(world::Command::Observe(Look::Spectrum(rock))).ok();
                     app.game.speed = 4;
                     (0..200).for_each(|_| app.advance(std::time::Duration::from_millis(50)));
-                    app.picture = Some(rock);
+                    app.picture = Some(Picture::Rock(rock));
                     continue;
                 }
                 // Учебная тревога: пираты будут через два часа.
@@ -785,7 +809,7 @@ mod tests {
         app.press(KeyCode::Char('t'));
         app.press(KeyCode::Up);
         let text = rendered(&app, 80, 24);
-        assert!(text.contains("52 из 52"), "{text}");
+        assert!(text.contains("53 из 53"), "{text}");
     }
 
     #[test]
@@ -975,7 +999,7 @@ mod tests {
             assert!(text.contains(part), "нет «{part}»:\n{text}");
         }
         // До последнего пункта можно дойти.
-        for _ in 0..8 {
+        for _ in 0..9 {
             app.press(KeyCode::Down);
         }
         assert!(rendered(&app, 80, 24).contains("Защита от пиратов"));
