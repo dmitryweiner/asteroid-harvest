@@ -3,13 +3,16 @@
 use std::time::Duration;
 
 use ratatui::crossterm::event::KeyCode;
-use world::Command;
+use world::{Command, News, RockId};
 
-use crate::game::Game;
-use crate::journal::refusal;
+use crate::format;
+use crate::game::{Game, Heard};
+use crate::journal::{hidden, refusal};
 use crate::menu::{self, Choice, Page};
 use crate::radar::RadarEye;
+use crate::settings::Settings;
 use crate::sky::SkyEye;
+use crate::sound::Cue;
 use crate::windows::{MapEye, Window};
 
 /// Столько держится подсказка внизу экрана.
@@ -29,8 +32,15 @@ pub struct App {
     pub sky: SkyEye,
     /// Радар открывается поверх всех окон.
     pub radar: RadarEye,
-    /// Настоящее время без пауз: по нему движется луч радара.
+    /// Снимок астероида открывается поверх всех окон, когда телескоп закончит.
+    pub picture: Option<RockId>,
+    /// Какой корабль выбран в раскрытом окне «Корабли».
+    pub ship: usize,
+    /// Настоящее время без пауз: по нему движутся рисунки.
     pub clock: Duration,
+    pub settings: Settings,
+    /// Звук, который пора сыграть.
+    pub cue: Option<Cue>,
     toast: Option<(String, Duration)>,
     /// Старатель погиб.
     pub over: bool,
@@ -55,7 +65,11 @@ impl App {
             eye: MapEye::default(),
             sky: SkyEye::default(),
             radar: RadarEye::default(),
+            picture: None,
+            ship: 0,
             clock: Duration::ZERO,
+            settings: Settings::default(),
+            cue: None,
             toast: None,
             over: false,
         }
@@ -90,7 +104,32 @@ impl App {
         if !self.game.paused {
             self.clock += real;
         }
+        self.radar.advance(real, self.game.paused);
         self.over = !self.game.advance(real);
+        self.hear();
+    }
+
+    /// Разбирает, что случилось в мире.
+    fn hear(&mut self) {
+        for heard in self.game.take_heard() {
+            let unheard =
+                matches!(heard, Heard::Chatter(source, text) if hidden(&self.settings, source, text));
+            if let Some(cue) = Cue::of(&heard).filter(|_| !unheard) {
+                self.sound(cue);
+            }
+            if let Heard::News(News::RockSeen { rock } | News::SpectrumTaken { rock, .. }) = heard {
+                if self.menus.is_empty() && !self.radar.open {
+                    self.picture = Some(rock);
+                } else {
+                    // Не отбираем экран у того, кто занят.
+                    self.say(format!("Снимок {} готов, он в меню астероида: T", format::rock(rock)));
+                }
+            }
+        }
+        // Камень мог уйти из области и из каталога, пока на него смотрели.
+        if self.picture.is_some_and(|rock| self.game.view().rock(rock).is_none()) {
+            self.picture = None;
+        }
     }
 
     pub fn press(&mut self, key: KeyCode) -> Wish {
@@ -112,7 +151,18 @@ impl App {
                 self.game.paused = false;
             }
             _ if !self.menus.is_empty() => self.press_in_menu(key),
-            KeyCode::Char('s') => self.open(Page::Ships),
+            KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') if self.picture.is_some() => {
+                self.picture = None;
+            }
+            // Остальные клавиши закрывают снимок и работают как обычно.
+            _ if self.picture.take().is_some() => return self.press(key),
+            KeyCode::Char('s') => {
+                self.open(Page::Ships);
+                // Корабль, который на экране, открывается сразу.
+                if self.watching_ships() {
+                    self.open(Page::Ship(self.game.view().ships[self.ship].id));
+                }
+            }
             KeyCode::Char('m') => self.open(Page::Module),
             KeyCode::Char('c') => self.open(Page::Ceres),
             KeyCode::Char('t') => {
@@ -125,6 +175,7 @@ impl App {
                     self.open(Page::LookAt(rock));
                 }
             }
+            KeyCode::Char('o') => self.open(Page::Settings),
             KeyCode::Char('?') | KeyCode::F(1) => self.open(Page::Help),
             KeyCode::Char('q') => return Wish::Quit,
             KeyCode::Char('r') => self.radar.open = !self.radar.open,
@@ -134,6 +185,12 @@ impl App {
                 KeyCode::Esc | KeyCode::Enter | KeyCode::Tab => self.radar.open = false,
                 _ => {}
             },
+            KeyCode::Up | KeyCode::Down if self.watching_ships() => {
+                // Кораблей всегда хотя бы один: модуль.
+                let count = self.game.view().ships.len();
+                let step = if key == KeyCode::Down { 1 } else { count - 1 };
+                self.ship = (self.ship + step) % count;
+            }
             KeyCode::Tab => self.window = self.window.next(),
             KeyCode::BackTab => self.window = self.window.previous(),
             KeyCode::Enter => self.expanded = !self.expanded,
@@ -147,6 +204,17 @@ impl App {
             _ => {}
         }
         Wish::Continue
+    }
+
+    /// Из нескольких звуков за кадр остаётся самый важный.
+    fn sound(&mut self, cue: Cue) {
+        if cue.allowed(self.settings.volume) {
+            self.cue = self.cue.max(Some(cue));
+        }
+    }
+
+    fn watching_ships(&self) -> bool {
+        self.window == Window::Ships && self.expanded && !self.radar.open
     }
 
     /// Возвращает `false`, если клавиша не для телескопа.
@@ -198,7 +266,7 @@ impl App {
     }
 
     fn scroll_by(&mut self, entries: usize) {
-        let last = self.game.journal.entries().len().saturating_sub(1);
+        let last = self.game.journal.visible(&self.settings).len().saturating_sub(1);
         self.scroll = (self.scroll + entries).min(last);
     }
 
@@ -208,7 +276,7 @@ impl App {
 
     fn press_in_menu(&mut self, key: KeyCode) {
         let Some((page, selected)) = self.menus.last().cloned() else { return };
-        let menu = menu::build(&page, &self.game);
+        let menu = menu::build(&page, &self.game, &self.settings);
         let last = menu.items.len().saturating_sub(1);
         let selected = selected.min(last);
         let target = match key {
@@ -257,6 +325,16 @@ impl App {
             Choice::Tweak(command) => {
                 self.command(command);
             }
+            Choice::Show(rock) => {
+                self.menus.clear();
+                self.radar.open = false;
+                self.picture = Some(rock);
+            }
+            Choice::Switch(what) => {
+                self.settings.switch(what);
+                // Записей на экране стало больше или меньше: прежнее место уже не то.
+                self.scroll = 0;
+            }
         }
     }
 
@@ -278,6 +356,7 @@ impl App {
             }
             Err(why) => {
                 self.say(refusal(why));
+                self.sound(Cue::Refused);
                 false
             }
         }
@@ -294,6 +373,7 @@ fn latin(letter: char) -> char {
         'е' => 't',
         'й' => 'q',
         'к' => 'r',
+        'щ' => 'o',
         // Клавиша «?» без Shift, в обеих раскладках.
         '/' | '.' => '?',
         other => other,
@@ -303,6 +383,7 @@ fn latin(letter: char) -> char {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::Volume;
     use world::{Destination, Location, Look, Order, Processor};
 
     fn app() -> App {
@@ -326,7 +407,7 @@ mod tests {
     /// Выбирает в открытом меню пункт, в котором есть этот текст.
     fn pick(app: &mut App, text: &str) {
         let (page, _) = app.menus.last().expect("меню открыто").clone();
-        let menu = menu::build(&page, &app.game);
+        let menu = menu::build(&page, &app.game, &app.settings);
         let index = menu.items.iter().position(|item| item.label.contains(text));
         let index = index.unwrap_or_else(|| {
             panic!("нет «{text}» среди {:?}", menu.items.iter().map(|item| &item.label).collect::<Vec<_>>())
@@ -390,7 +471,7 @@ mod tests {
             vec![Page::Ships, Page::Module, Page::Ceres, Page::Telescope, Page::Help, Page::SellGood];
         let mut seen = 0;
         while let Some(page) = queue.pop() {
-            let menu = menu::build(&page, &app.game);
+            let menu = menu::build(&page, &app.game, &app.settings);
             assert!(!menu.title.is_empty());
             seen += 1;
             // Все астероиды проверять незачем, хватит первых.
@@ -406,6 +487,17 @@ mod tests {
     }
 
     #[test]
+    fn chatter_is_switched_off_from_the_keyboard() {
+        let mut app = app();
+        type_keys(&mut app, "o");
+        pick(&mut app, "эфире");
+        assert!(!app.settings.ether && app.settings.ceres);
+        assert_eq!(app.menus.len(), 1, "настройки остаются открытыми");
+        pick(&mut app, "[ ]");
+        assert!(app.settings.ether);
+    }
+
+    #[test]
     fn keys_control_speed_and_pause() {
         let mut app = app();
         type_keys(&mut app, "4");
@@ -417,7 +509,9 @@ mod tests {
 
     #[test]
     fn russian_layout_works_the_same() {
-        for (russian, english) in ["ы", "ь", "с", "е", "Ы"].into_iter().zip(["s", "m", "c", "t", "s"]) {
+        for (russian, english) in
+            ["ы", "ь", "с", "е", "щ", "Ы"].into_iter().zip(["s", "m", "c", "t", "o", "s"])
+        {
             let (mut one, mut other) = (app(), app());
             type_keys(&mut one, russian);
             type_keys(&mut other, english);
@@ -463,6 +557,65 @@ mod tests {
     }
 
     #[test]
+    fn picture_opens_when_the_telescope_is_done() {
+        let mut app = app();
+        let rock = app.game.view().rocks[1].chart.rock;
+        let look = |app: &mut App| {
+            app.game.execute(Command::Observe(Look::Visible(rock))).unwrap();
+            app.game.speed = 4;
+            app.advance(Duration::from_secs(3));
+        };
+        look(&mut app);
+        assert_eq!(app.picture, Some(rock));
+        app.press(KeyCode::Esc);
+        assert_eq!(app.picture, None);
+
+        // Занятому – только подсказка, а снимок ждёт в меню.
+        type_keys(&mut app, "m");
+        look(&mut app);
+        assert_eq!((app.picture, app.menus.len()), (None, 1));
+        assert!(app.toast().unwrap().contains("Снимок"));
+        app.menus = vec![(Page::LookAt(rock), 0)];
+        pick(&mut app, "Посмотреть снимок");
+        assert_eq!(app.picture, Some(rock));
+
+        // Чужая клавиша закрывает снимок и делает своё дело.
+        type_keys(&mut app, "s");
+        assert_eq!((app.picture, app.menus.len()), (None, 1));
+    }
+
+    #[test]
+    fn events_are_heard_unless_switched_off() {
+        let departure = |volume| {
+            let mut app = app();
+            app.settings.volume = volume;
+            let ship = app.game.view().ships[1].id;
+            let order = Order::Fly { to: Destination::Ceres };
+            app.game.execute(Command::Order { ship, order, repeat: false }).unwrap();
+            app.game.speed = 2;
+            app.advance(Duration::from_secs(1));
+            app.cue
+        };
+        assert_eq!(departure(Volume::All), Some(Cue::Launch), "из всех звуков – самый важный");
+        assert_eq!(departure(Volume::Alarms), None);
+        assert_eq!(departure(Volume::Silence), None);
+    }
+
+    #[test]
+    fn hidden_chatter_is_silent() {
+        let loudest = |ether, ceres| {
+            let mut app = app();
+            (app.settings.ether, app.settings.ceres) = (ether, ceres);
+            app.game.speed = 4;
+            app.advance(Duration::from_secs(24 * 20));
+            app.cue
+        };
+        assert_eq!(loudest(true, true), Some(Cue::Announcement));
+        assert_eq!(loudest(true, false), Some(Cue::Static));
+        assert_eq!(loudest(false, false), None);
+    }
+
+    #[test]
     fn plus_and_minus_belong_to_the_open_window() {
         let mut app = app();
         let (map, sky, radar) = (app.eye.radius(), app.sky.field(), app.radar.range());
@@ -489,6 +642,21 @@ mod tests {
     }
 
     #[test]
+    fn arrows_choose_the_ship_in_the_expanded_window() {
+        let mut app = app();
+        app.window = Window::Ships;
+        type_keys(&mut app, "v");
+        assert_eq!(app.ship, 0, "в свёрнутом окне выбирать нечего");
+        type_keys(&mut app, ">v");
+        assert_eq!(app.ship, 1);
+        type_keys(&mut app, "s");
+        let harvester = app.game.view().ships[1].id;
+        assert_eq!(app.menus.last().unwrap().0, Page::Ship(harvester));
+        type_keys(&mut app, "<<vv");
+        assert_eq!(app.ship, 1, "список замкнут");
+    }
+
+    #[test]
     fn resumed_game_waits_for_the_player() {
         let mut app = App::resumed(Game::new(1));
         app.advance(Duration::from_secs(10));
@@ -511,7 +679,7 @@ mod tests {
     fn destination_point_is_far_outside() {
         let app = app();
         let ship = app.game.view().ships[1].id;
-        let menu = menu::build(&Page::Fly(ship), &app.game);
+        let menu = menu::build(&Page::Fly(ship), &app.game, &app.settings);
         let outside = menu.items.iter().any(|item| {
             matches!(&item.choice, Choice::Open(Page::Confirm(_, Order::Fly { to: Destination::Point(p) }, _))
                 if p.x > world::balance::REGION_RADIUS)

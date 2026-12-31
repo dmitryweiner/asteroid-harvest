@@ -107,6 +107,11 @@ pub fn genitive(good: Good) -> &'static str {
     }
 }
 
+pub fn capitalize(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or(String::new(), |first| first.to_uppercase().collect::<String>() + chars.as_str())
+}
+
 pub fn node(node: Node) -> &'static str {
     match node {
         Node::Panels => "солнечные панели",

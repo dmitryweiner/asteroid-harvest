@@ -24,13 +24,39 @@ pub struct Game {
     /// Доли секунды мира, которые ещё не прожиты, мкс.
     #[serde(skip)]
     debt: i64,
+    /// Что случилось с тех пор, как пульт спрашивал в последний раз.
+    #[serde(skip)]
+    fresh: Fresh,
+}
+
+/// Случившееся: по нему пульт пищит и показывает снимки.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Heard {
+    News(News),
+    /// Чья-то болтовня: от кого и что.
+    Chatter(&'static str, &'static str),
+}
+
+/// Очередь для пульта – не часть партии, поэтому при сравнении партий её не видно.
+#[derive(Clone, Debug, Default)]
+struct Fresh(Vec<Heard>);
+
+impl PartialEq for Fresh {
+    fn eq(&self, _: &Fresh) -> bool {
+        true
+    }
 }
 
 impl Game {
     pub fn new(seed: u64) -> Game {
         let mut journal = Journal::default();
         journal.greet();
-        Game { world: World::new(seed), journal, speed: 0, paused: false, debt: 0 }
+        Game { world: World::new(seed), journal, speed: 0, paused: false, debt: 0, fresh: Fresh::default() }
+    }
+
+    /// Забирает всё, что случилось с прошлого раза.
+    pub fn take_heard(&mut self) -> Vec<Heard> {
+        std::mem::take(&mut self.fresh.0)
     }
 
     pub fn view(&self) -> View {
@@ -57,6 +83,7 @@ impl Game {
         self.world.tick();
         if let Some((source, text)) = small_talk(self.world.time()) {
             self.journal.write(self.world.time(), source, text, Tone::Calm);
+            self.fresh.0.push(Heard::Chatter(source, text));
         }
         !self.take_news()
     }
@@ -70,6 +97,7 @@ impl Game {
         let view = self.view();
         for event in events.iter().filter(|event| event.owner == ME) {
             self.journal.news(&view, event.time, &event.news);
+            self.fresh.0.push(Heard::News(event.news.clone()));
         }
         events.iter().any(|event| event.owner == ME && event.news == News::Suffocated)
     }

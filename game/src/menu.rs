@@ -14,6 +14,8 @@ use world::{
 use crate::format::*;
 use crate::game::{Game, ME};
 use crate::journal::days;
+use crate::rock_picture;
+use crate::settings::{Settings, Switch, Volume};
 
 /// Какое меню открыто.
 #[derive(Clone, Debug, PartialEq)]
@@ -45,6 +47,7 @@ pub enum Page {
     LookAt(RockId),
     Help,
     HelpAbout(usize),
+    Settings,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -54,6 +57,10 @@ pub enum Choice {
     Do(Command),
     /// Выполнить и остаться.
     Tweak(Command),
+    /// Изменить настройку и остаться.
+    Switch(Switch),
+    /// Показать снимок астероида.
+    Show(RockId),
     Close,
 }
 
@@ -67,11 +74,13 @@ pub struct Menu {
     /// Пояснения над пунктами.
     pub text: Vec<String>,
     pub items: Vec<Item>,
+    /// Корабль, вид которого нарисован рядом с пояснениями.
+    pub ship: Option<ShipId>,
 }
 
 impl Menu {
     fn new(title: impl Into<String>) -> Menu {
-        Menu { title: title.into(), text: Vec::new(), items: Vec::new() }
+        Menu { title: title.into(), text: Vec::new(), items: Vec::new(), ship: None }
     }
 
     fn say(&mut self, line: impl Into<String>) {
@@ -90,7 +99,7 @@ impl Menu {
 /// Сколько груза предлагать, тонны.
 const LOADS: [i64; 5] = [1, 2, 5, 10, 20];
 
-pub fn build(page: &Page, game: &Game) -> Menu {
+pub fn build(page: &Page, game: &Game, settings: &Settings) -> Menu {
     let view = &game.view();
     match page {
         Page::Ships => ships(view),
@@ -275,11 +284,15 @@ pub fn build(page: &Page, game: &Game) -> Menu {
                         distance(SPECTRUM_RANGE)
                     ));
                 }
+                if rock_picture::is_known(rock) {
+                    menu.add("Посмотреть снимок", Choice::Show(*id));
+                }
             }
             menu
         }
         Page::Help => help(),
         Page::HelpAbout(topic) => help_about(*topic),
+        Page::Settings => settings_page(settings),
     }
 }
 
@@ -385,7 +398,7 @@ fn describe(order: &Order) -> String {
 }
 
 fn ship_page(view: &View, one: &ShipView) -> Menu {
-    let mut menu = Menu::new(ship(one));
+    let mut menu = Menu { ship: Some(one.id), ..Menu::new(ship(one)) };
     let report = &one.report;
     if !one.in_touch {
         let ago = duration(view.time - report.time);
@@ -621,14 +634,9 @@ fn how_to_make(view: &View, lack: Mass) -> String {
     }
 }
 
-fn capitalize(text: &str) -> String {
-    let mut chars = text.chars();
-    chars.next().map_or(String::new(), |first| first.to_uppercase().collect::<String>() + chars.as_str())
-}
-
 fn module_page(view: &View) -> Menu {
-    let mut menu = Menu::new("Модуль");
     let module = view.module();
+    let mut menu = Menu { ship: Some(module.id), ..Menu::new("Модуль") };
     let store: Vec<String> = module.report.hold.iter().map(|(good, mass)| amount(good, mass)).collect();
     menu.say(format!("Склад: {}.", store.join(", ")));
     let hold = &module.report.hold;
@@ -882,6 +890,7 @@ pub const HELP: [(&str, &[&str]); 4] = [
         "Окна и карта",
         &[
             "Tab и Shift+Tab выбирают окно, Enter раскрывает его и сворачивает. Журнал листают стрелки.",
+            "O – настройки: можно скрыть болтовню в эфире и объявления Цереры, убавить звук.",
             "Карта: + и - меняют масштаб. Когда карта активна, стрелки её двигают, а 0 возвращает к модулю.",
             "Знаки: C Церера, @ модуль, < комбайн, # железо, o углистый богатый, * лёд, запятая – просто камень, · состав неизвестен, ? данные устарели.",
         ],
@@ -892,6 +901,7 @@ pub const HELP: [(&str, &[&str]); 4] = [
             "Выберите окно телескопа клавишей Tab. Стрелки поворачивают его, + и - меняют увеличение, 0 возвращает к цели или к Церере.",
             "То, что в скобках [ ], попало в прицел. T – изучить: уточнить место или узнать состав.",
             "Из любого другого окна T открывает список всех астероидов. Там же обзор неба, который находит новые камни, и тепловой поиск комбайна.",
+            "Когда телескоп рассмотрит камень, откроется снимок. Потом он есть в меню этого камня.",
             "На небе всё стоит по каталогу. Если данные старые, на самом деле камень может быть в стороне.",
         ],
     ),
@@ -903,6 +913,34 @@ pub const HELP: [(&str, &[&str]); 4] = [
         ],
     ),
 ];
+
+fn settings_page(settings: &Settings) -> Menu {
+    let mut menu = Menu::new("Настройки");
+    menu.say(
+        "Скрытые записи не пропадают: включите обратно, и они на месте. Продажи и всё важное видно всегда.",
+    );
+    if settings.mute {
+        menu.say(if cfg!(target_os = "linux") {
+            "Звук не играет: нужна программа aplay (пакет alsa-utils) или play (sox)."
+        } else {
+            "Звук не играет: звуковая карта не отвечает."
+        });
+    }
+    let mark = |on: bool| if on { "[x]" } else { "[ ]" };
+    let mut line =
+        |on, label: &str, switch| menu.add(format!("{} {label}", mark(on)), Choice::Switch(switch));
+    line(settings.ether, "Журнал: разговоры в эфире", Switch::Ether);
+    line(settings.ceres, "Журнал: объявления Цереры", Switch::Ceres);
+    for (volume, label) in [
+        (Volume::All, "Звук: все события"),
+        (Volume::Alarms, "Звук: только тревоги"),
+        (Volume::Silence, "Звук выключен"),
+    ] {
+        let mark = if settings.volume == volume { "(•)" } else { "( )" };
+        menu.add(format!("{mark} {label}"), Choice::Switch(Switch::Volume(volume)));
+    }
+    menu
+}
 
 fn help() -> Menu {
     let mut menu = Menu::new("Помощь");
@@ -928,7 +966,7 @@ mod tests {
     use std::time::Duration;
 
     fn text(page: &Page, game: &Game) -> String {
-        build(page, game).text.join("\n")
+        build(page, game, &Settings::default()).text.join("\n")
     }
 
     fn trip(game: &Game) -> Page {

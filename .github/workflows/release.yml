@@ -1,0 +1,74 @@
+name: Release
+
+# Сборки для Linux, Mac и Windows. Тег vX.Y.Z публикует их релизом. В остальных случаях сборки остаются в артефактах:
+# вручную (gh workflow run release.yml --ref ВЕТКА) и на PR, который меняет саму сборку.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - scripts/package.sh
+      - scripts/version.sh
+      - .cargo/**
+      - '**/Cargo.toml'
+      - Cargo.lock
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: linux-x64, runner: ubuntu-24.04, target: x86_64-unknown-linux-musl }
+          - { system: linux-arm64, runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
+          - { system: macos-arm64, runner: macos-15, target: aarch64-apple-darwin }
+          - { system: windows-x64, runner: windows-2025, target: x86_64-pc-windows-msvc }
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - uses: Swatinem/rust-cache@v2
+      - if: runner.os == 'Linux'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deb@3
+      - run: cargo test --workspace --target ${{ matrix.target }}
+      - run: scripts/package.sh ${{ matrix.system }}
+      - name: Поставить пакет и запустить
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y --no-install-recommends ./target/package/*.deb
+          /usr/games/asteroid-harvest --version
+          python3 scripts/pty_check.py q --bin /usr/games/asteroid-harvest
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.system }}
+          path: |
+            target/package/*.tar.gz
+            target/package/*.zip
+            target/package/*.deb
+
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - run: >-
+          gh release create "$GITHUB_REF_NAME" *.tar.gz *.zip *.deb
+          --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

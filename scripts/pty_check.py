@@ -4,7 +4,7 @@
 Запуск:  python3 scripts/pty_check.py [клавиши] [--size 80x24] [--dump файл] [--bin путь] [--save файл]
 Пример:  python3 scripts/pty_check.py q
 В клавишах \\e – Esc, \\r – Enter, \\p – пауза в полсекунды. Сохранение лежит во временном каталоге,
-настоящее не трогается. --dump пишет сырой вывод игры: его можно показать эмулятору терминала (pyte).
+настоящее не трогается, звук выключен. --dump пишет сырой вывод игры: его можно показать эмулятору терминала (pyte).
 Код возврата 0, если игра вышла сама и терминал восстановлен.
 """
 import argparse, fcntl, os, pty, select, shutil, struct, subprocess, sys, tempfile, termios, time
@@ -35,6 +35,8 @@ def drain(seconds):
 with tempfile.TemporaryDirectory() as home:
     if args.save:
         shutil.copy(args.save, os.path.join(home, "save.json"))
+    with open(os.path.join(home, "settings.json"), "w") as settings:
+        settings.write('{"volume": "Silence"}')
     env = dict(os.environ, TERM="xterm-256color", ASTEROID_HARVEST_SAVE=os.path.join(home, "save.json"))
     game = subprocess.Popen([args.bin], stdin=slave, stdout=slave, stderr=slave, env=env, start_new_session=True)
     drain(1)
