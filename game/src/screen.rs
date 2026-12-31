@@ -13,7 +13,7 @@ use crate::app::App;
 use crate::format::*;
 use crate::game::SPEEDS;
 use crate::journal::{Entry, PIRATES, Tone};
-use crate::menu;
+use crate::menu::{self, Section};
 use crate::portrait::{self, Size};
 use crate::radar;
 use crate::rock_picture;
@@ -492,6 +492,24 @@ fn draw_hints(frame: &mut Frame, area: Rect, app: &App) {
 /// Столько пунктов меню должно быть видно сразу, чтобы рядом с ними поместился ещё и рисунок.
 const MENU_ROWS: usize = 8;
 
+/// Заголовок раздела: прибор, шкала, если он занят, и что он делает.
+fn section_line(section: &Section, width: usize) -> Line<'static> {
+    const CELLS: usize = 10;
+    let mut spans = vec!["── ".fg(Color::DarkGray), section.title.fg(Color::Cyan).bold(), " ".into()];
+    if let Some(done) = section.done {
+        let filled = (done.clamp(0, 100) as usize * CELLS).div_ceil(100);
+        spans.push(" ".into());
+        spans.push("█".repeat(filled).fg(section.color));
+        spans.push("░".repeat(CELLS - filled).fg(Color::DarkGray));
+    }
+    if !section.state.is_empty() {
+        spans.push(format!(" {} ", section.state).fg(section.color));
+    }
+    let taken: usize = spans.iter().map(|span| span.content.chars().count()).sum();
+    spans.push("─".repeat((width + 2).saturating_sub(taken)).fg(Color::DarkGray));
+    Line::from(spans)
+}
+
 fn draw_menu(frame: &mut Frame, area: Rect, app: &App) {
     let Some((page, selected)) = app.menus.last() else { return };
     let menu = menu::build(page, &app.game, &app.settings);
@@ -511,26 +529,40 @@ fn draw_menu(frame: &mut Frame, area: Rect, app: &App) {
             (text, picture) = (narrow, Some(one));
         }
     }
-    let gap = usize::from(!text.is_empty() && !menu.items.is_empty());
-    let rows = menu.items.len().min(most.saturating_sub(text.len() + gap));
+    let selected = (*selected).min(menu.items.len().saturating_sub(1));
+    let mut list: Vec<Line> = Vec::new();
+    let mut current = 0;
+    for (index, item) in menu.items.iter().enumerate() {
+        if let Some(section) = &item.section {
+            list.push(section_line(section, inner_width));
+            for row in section.note.iter().flat_map(|note| wrap(note, inner_width, 0)) {
+                list.push(Line::from(format!(" {row}").fg(Color::Gray)));
+            }
+        }
+        let label = format!(" {:<inner_width$} ", item.label);
+        if index == selected {
+            // Первый пункт виден вместе с заголовком.
+            current = if index == 0 { 0 } else { list.len() };
+            list.push(Line::from(label.fg(Color::Black).bg(Color::Gray)));
+        } else {
+            list.push(Line::from(label));
+        }
+    }
+    // Заголовок отделяет пункты и без пустой строки.
+    let headed = menu.items.first().is_some_and(|item| item.section.is_some());
+    let gap = usize::from(!text.is_empty() && !menu.items.is_empty() && !headed);
+    let rows = list.len().min(most.saturating_sub(text.len() + gap));
     let height = (text.len() + gap + rows + 2).min(area.height as usize) as u16;
     let popup =
         Rect { x: area.x + (area.width - width) / 2, y: area.y + (area.height - height) / 2, width, height };
-    let selected = (*selected).min(menu.items.len().saturating_sub(1));
     // Выбранная строка по возможности посередине.
-    let first = selected.saturating_sub(rows / 2).min(menu.items.len() - rows);
+    let first = current.saturating_sub(rows / 2).min(list.len() - rows);
+    let hidden = rows < list.len();
     let mut lines: Vec<Line> = text.into_iter().map(|line| Line::from(format!(" {line}"))).collect();
     lines.extend((0..gap).map(|_| Line::default()));
-    for (index, item) in menu.items.iter().enumerate().skip(first).take(rows) {
-        let label = format!(" {:<inner_width$} ", item.label);
-        lines.push(if index == selected {
-            Line::from(label.fg(Color::Black).bg(Color::Gray))
-        } else {
-            Line::from(label)
-        });
-    }
+    lines.extend(list.into_iter().skip(first).take(rows));
     let mut block = panel(menu.title).border_style(Style::new().fg(Color::Gray));
-    if rows < menu.items.len() {
+    if hidden {
         block = block
             .title_bottom(Line::from(format!(" {} из {} ", selected + 1, menu.items.len())).right_aligned());
     }
@@ -890,6 +922,26 @@ mod tests {
         {
             assert!(text.contains(part), "нет «{part}»:\n{text}");
         }
+    }
+
+    #[test]
+    fn module_menu_shows_its_devices_on_the_smallest_screen() {
+        let mut app = app();
+        app.game.execute(world::Command::Print(world::Node::Transmitter)).unwrap();
+        app.press(KeyCode::Char('m'));
+        let text = rendered(&app, 80, 24);
+        for part in [
+            "── Переработчик  выключен ──",
+            "── 3D-принтер  ░░░░░░░░░░ печатает передатчик, ещё 4 сут",
+            "Запчасти: нет",
+        ] {
+            assert!(text.contains(part), "нет «{part}»:\n{text}");
+        }
+        // До последнего пункта можно дойти.
+        for _ in 0..8 {
+            app.press(KeyCode::Down);
+        }
+        assert!(rendered(&app, 80, 24).contains("Защита от пиратов"));
     }
 
     #[test]

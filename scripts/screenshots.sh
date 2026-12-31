@@ -86,7 +86,7 @@ PYTHON
 
 shot main "$trip"
 shot order '' 'Type "s"' Down Enter Enter Enter Enter 'Down 4' Enter 'Down 2' Enter
-shot module "$start$(hours 60)" 'Type "m"'
+shot module "$start$(hours 20)sv>>>>vv>>>$(hours 90)mvvv>>$(hours 40)" 'Type "m"'
 shot map "$trip" Tab Enter
 shot telescope "$trip" 'Type "t"' 'Down 4'
 shot rock "$trip" 'Type "t"' 'Down 4' Enter 'Down 2' Enter
