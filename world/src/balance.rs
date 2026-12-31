@@ -221,21 +221,21 @@ pub const LASER_ENERGY: i64 = 40 * KWH;
 pub const LASER_RANGE: i64 = 100_000;
 /// Лазер остывает: больше половины энергии остаётся в нём самом.
 pub const LASER_COOLING: Time = 3 * MINUTE;
-/// Попадание по подтверждённой цели, %.
+/// Попадание, если огонь разрешён, %.
 pub const LASER_HIT: i64 = 50;
 pub const LASER_FRIGHT: i64 = 1;
-/// Меткость по неподтверждённой цели, % от обычной.
+/// Меткость без разрешения, % от обычной.
 pub const UNCONFIRMED: i64 = 65;
 
 /// Болванка: 2 кг железа на 3 км/с – 9 МДж, при КПД 50% – 5 кВт·ч.
 pub const SLUG_SPEED: i64 = 3000;
 pub const SLUG_ENERGY: i64 = 5 * KWH;
 pub const SLUG_RANGE: i64 = 50_000;
-/// С какого расстояния стреляет дежурная система: по подтверждённой цели и сама по себе, м.
+/// С какого расстояния стреляет дежурная система: с разрешением и без него, м.
 pub const SLUG_RANGE_SURE: i64 = 20_000;
 pub const SLUG_RANGE_ALONE: i64 = 25_000;
 pub const GUN_RELOAD: Time = MINUTE;
-/// Попадание по подтверждённой цели, которая не может уклониться, %.
+/// Попадание по цели, которая не может уклониться, если огонь разрешён, %.
 pub const SLUG_HIT: i64 = 90;
 pub const SLUG_FRIGHT: i64 = 2;
 /// Половина корабля, мм. Ушёл дальше – болванка пролетит мимо.
@@ -254,6 +254,11 @@ pub const THEIR_HIT: i64 = 15;
 pub const THEIR_LIMIT: i64 = 2;
 /// Ответ на выстрел вслед, %.
 pub const THEIR_ANSWER: i64 = 40;
+
+/// За столько до абордажа пираты грозят ещё раз.
+pub const THREAT_AGAIN: Time = 30 * MINUTE;
+/// За столько до абордажа система напоминает, что по людям не стреляет. Лазер достаёт за 13 минут до него.
+pub const HOLD_FIRE: [Time; 3] = [45 * MINUTE, 25 * MINUTE, 16 * MINUTE];
 
 /// Столько пираты режут люк.
 pub const BOARDING_TIME: Time = 10 * MINUTE;

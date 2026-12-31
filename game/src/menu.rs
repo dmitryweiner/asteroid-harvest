@@ -2,13 +2,13 @@
 
 use ratatui::style::Color;
 use world::balance::{
-    CAST_IRON, CAST_SLUGS, HARVESTER_HOLD, LASER_ENERGY, LASER_RANGE, PENSION, PRINT_COST, SLUG_RANGE,
-    SOS_BREATH_DAYS, SOS_COST, SOS_WAIT, SPECTRUM_RANGE, SURVEY_RANGE, price,
+    CAST_IRON, CAST_SLUGS, CAST_TIME, HARVESTER_HOLD, LASER_ENERGY, LASER_RANGE, PENSION, PRINT_COST,
+    PRINT_TIME, SLUG_RANGE, SOS_BREATH_DAYS, SOS_COST, SOS_WAIT, SPECTRUM_RANGE, SURVEY_RANGE, price,
 };
 use world::{
     Command, DAY, Defence, Depot, Destination, Good, Guard, Location, Look, Mass, Node, Order, Place, Point,
-    Processor, Purchase, RaidPhase, RaidView, RockId, RockKind, RockView, ShipId, ShipKind, ShipView, View,
-    fuel_from_raw, fuel_per_day, propellant_in, raw_for_fuel,
+    Processor, Purchase, RaidPhase, RaidView, RockId, RockKind, RockView, ShipId, ShipKind, ShipView, Stock,
+    View, fuel_from_raw, fuel_per_day, propellant_in, raw_for_fuel,
 };
 
 use crate::format::*;
@@ -69,6 +69,25 @@ pub enum Choice {
 pub struct Item {
     pub label: String,
     pub choice: Choice,
+    /// С этого пункта начинается раздел.
+    pub section: Option<Section>,
+}
+
+/// Заголовок раздела: прибор и что он сейчас делает. Выбрать его нельзя.
+pub struct Section {
+    pub title: &'static str,
+    pub state: String,
+    pub color: Color,
+    /// Сколько сделано, %.
+    pub done: Option<i64>,
+    /// Строка под заголовком.
+    pub note: Option<String>,
+}
+
+impl Section {
+    fn new(title: &'static str, (state, color): (String, Color)) -> Section {
+        Section { title, state, color, done: None, note: None }
+    }
 }
 
 pub struct Menu {
@@ -94,7 +113,14 @@ impl Menu {
     }
 
     fn add(&mut self, label: impl Into<String>, choice: Choice) {
-        self.items.push(Item { label: label.into(), choice });
+        self.items.push(Item { label: label.into(), choice, section: None });
+    }
+
+    /// Начинает раздел с пункта, который добавлен последним.
+    fn head(&mut self, section: Section) {
+        if let Some(item) = self.items.last_mut() {
+            item.section = Some(section);
+        }
     }
 }
 
@@ -637,6 +663,72 @@ fn how_to_make(view: &View, lack: Mass) -> String {
     }
 }
 
+/// Что выйдет из сырья на складе и за сколько, а если ничего, то чего не хватает.
+fn forecast(mode: Processor, hold: &Stock) -> Option<Result<(Mass, i64), Good>> {
+    // Воду переработчик разлагает с одной скоростью в обоих режимах.
+    let water_per_day = raw_for_fuel(fuel_per_day()).0.per_second_of_day();
+    let (made, water, missing) = match mode {
+        Processor::Off => return None,
+        Processor::Oxygen => (hold[Good::Water].part(8, 9), hold[Good::Water], Good::Water),
+        Processor::Fuel => {
+            let made = fuel_from_raw(hold);
+            let missing = if hold[Good::Water] < Mass::kg(1) { Good::Water } else { Good::Hydrocarbons };
+            (made, raw_for_fuel(made).0, missing)
+        }
+    };
+    Some(if made < Mass::kg(1) { Err(missing) } else { Ok((made, water.times(water_per_day))) })
+}
+
+fn processor_state(view: &View) -> (String, Color) {
+    let report = &view.module().report;
+    let product = match view.base.processor {
+        Processor::Off => return ("выключен".into(), Color::DarkGray),
+        Processor::Fuel => "горючее",
+        Processor::Oxygen => "кислород",
+    };
+    let trouble = |text: String| (text, Color::Yellow);
+    if report.broken.contains(&Node::Processor) {
+        return trouble("сломан".into());
+    }
+    // От батареи он не работает, только от панелей.
+    if report.broken.contains(&Node::Panels) || report.battery == 0 {
+        return trouble("стоит: нет энергии".into());
+    }
+    match forecast(view.base.processor, &report.hold) {
+        Some(Err(missing)) => trouble(format!("стоит: мало {}", genitive(missing))),
+        _ => (format!("делает {product}"), Color::Green),
+    }
+}
+
+/// Что делает принтер и какие запчасти уже есть.
+fn printer(view: &View) -> Section {
+    let report = &view.module().report;
+    let job = match (&view.base.printing, view.base.casting) {
+        (Some(job), _) => Some((format!("печатает {}", node(job.node)), job.left, PRINT_TIME)),
+        (None, Some(left)) => Some(("отливает болванки".into(), left, CAST_TIME)),
+        (None, None) => None,
+    };
+    let state = match &job {
+        None => ("свободен".into(), Color::DarkGray),
+        Some(_) if report.battery == 0 => ("стоит: нет энергии".into(), Color::Yellow),
+        Some((what, left, _)) => (format!("{what}, ещё {}", duration(*left)), Color::Green),
+    };
+    let parts: Vec<String> = Node::ALL
+        .into_iter()
+        .filter_map(|part| match report.parts.count(part) {
+            0 => None,
+            1 => Some(node(part).into()),
+            count => Some(format!("{} ×{count}", node(part))),
+        })
+        .collect();
+    let parts = if parts.is_empty() { "нет".into() } else { parts.join(", ") };
+    Section {
+        done: job.map(|(_, left, whole)| (whole - left) * 100 / whole),
+        note: Some(format!("Запчасти: {parts}")),
+        ..Section::new("3D-принтер", state)
+    }
+}
+
 fn module_page(view: &View) -> Menu {
     let module = view.module();
     let mut menu = Menu { ship: Some(module.id), ..Menu::new("Модуль") };
@@ -650,42 +742,30 @@ fn module_page(view: &View) -> Menu {
     }
     menu.say("");
     menu.say(row("Готово горючего", propellant_in(hold)));
-    let raw = fuel_from_raw(hold);
-    menu.say(if raw >= Mass::kg(1) {
-        let time = duration(raw.times(fuel_per_day().per_second_of_day()));
-        format!("{}  за {time}", row("Ещё из сырья", raw))
-    } else {
-        let missing = if hold[Good::Water] < Mass::kg(1) { Good::Water } else { Good::Hydrocarbons };
-        format!("Ещё из сырья     мало {}", genitive(missing))
-    });
-    let parts: Vec<String> = Node::ALL
-        .into_iter()
-        .filter(|part| module.report.parts.count(*part) > 0)
-        .map(|part| format!("{} {}", node(part), module.report.parts.count(part)))
-        .collect();
-    menu.say(if parts.is_empty() {
-        row("Запчасти", Mass::ZERO)
-    } else {
-        format!("Запчасти: {}", parts.join(", "))
-    });
     let mark = |mode| if view.base.processor == mode { "●" } else { "○" };
     for (mode, label) in [
-        (Processor::Fuel, "Переработчик: вода и углеводороды → горючее"),
-        (Processor::Oxygen, "Переработчик: вода → кислород"),
-        (Processor::Off, "Переработчик выключен"),
+        (Processor::Fuel, "вода и углеводороды → горючее"),
+        (Processor::Oxygen, "вода → кислород"),
+        (Processor::Off, "выключен"),
     ] {
+        let label = match forecast(mode, hold) {
+            Some(Ok((made, time))) => format!("{label:<32}{:>8}  за {}", mass(made), duration(time)),
+            Some(Err(missing)) => format!("{label:<32}мало {}", genitive(missing)),
+            None => label.into(),
+        };
         menu.add(format!("{} {label}", mark(mode)), Choice::Tweak(Command::SetProcessor(mode)));
+        if mode == Processor::Fuel {
+            menu.head(Section::new("Переработчик", processor_state(view)));
+        }
     }
-    let printing = match (&view.base.printing, view.base.casting) {
-        (Some(printing), _) => format!(" Сейчас: {}, ещё {}", node(printing.node), duration(printing.left)),
-        (None, Some(left)) => format!(" Сейчас: болванки, ещё {}", duration(left)),
-        (None, None) => String::new(),
-    };
-    menu.open(format!("Напечатать запчасть…{printing}"), Page::Print);
+    menu.open("Напечатать запчасть…", Page::Print);
+    menu.head(printer(view));
     menu.open("Починить модуль…", Page::Repair(module.id));
+    menu.head(Section::new("Модуль", (String::new(), Color::Gray)));
     menu.open("Лететь…", Page::Fly(module.id));
     menu.open("Поделиться зарядом…", Page::Charge(module.id));
     menu.open("Сигнал бедствия…", Page::Sos);
+    menu.open("Защита от пиратов…", Page::Defence);
     if module.report.location == Location::At(Place::Ceres) {
         menu.open("Продать со склада…", Page::SellGood);
         menu.add("Забрать заказ", Choice::Do(Command::PickUp));
@@ -737,9 +817,9 @@ fn defence_page(view: &View) -> Menu {
         Some(raid) => {
             menu.say(whereabouts(view, raid));
             menu.say(if raid.confirmed {
-                "Цель подтверждена, система целится всерьёз."
+                "Огонь разрешён, система целится всерьёз."
             } else {
-                "Система считает, что это камень, и целится хуже. Подтвердите цель."
+                "Без разрешения система целится нехотя: вдруг там люди. Разрешите огонь."
             });
         }
     }
@@ -768,7 +848,9 @@ fn whereabouts(view: &View, raid: &RaidView) -> String {
     let away = distance(raid.distance);
     let left = duration(raid.arrive - view.time);
     match raid.phase {
-        RaidPhase::Coasting => format!("Корабль без позывных, до него {away}. Будет через {left}."),
+        RaidPhase::Coasting => {
+            format!("Возможно, метеорит. Позывных нет, до него {away}. Будет через {left}.")
+        }
         RaidPhase::Braking => format!("Пираты тормозят, до них {away}. Будут через {left}."),
         RaidPhase::Boarding { until } => {
             format!("Пираты режут люк. Осталось {}.", seconds(until - view.time))
@@ -788,9 +870,9 @@ fn battle(menu: &mut Menu, view: &View, raid: &RaidView) {
         (Some(chance), _) => format!("попадёт с вероятностью {chance}%"),
     };
     let confirm = if raid.confirmed {
-        "Цель подтверждена"
+        "Огонь по кораблю разрешён"
     } else {
-        "Подтвердить цель: это не камень"
+        "Разрешить огонь по кораблю"
     };
     menu.add(confirm, Choice::Tweak(Command::Defend(Defence::Confirm)));
     for (label, what, state) in [
@@ -1013,8 +1095,8 @@ pub const HELP: [(&str, &[&str]); 5] = [
     (
         "Пираты",
         &[
-            "Прилетают на богатый склад и громкие продажи. Факел виден за час до них, на ×3600 это секунда.",
-            "B – защита. Дежурный приказ система выполнит сама, но целится она хуже: подтвердите, что это не камень.",
+            "Прилетают на богатый склад и громкие продажи. Факел виден за час до них, время само замедлится до ×60.",
+            "B – защита. Дежурный приказ система выполнит сама, но целится нехотя: по людям ей нельзя. Разрешите огонь по кораблю.",
             "Лазер бьёт со 100 км и сажает батарею, болванка верна с 20 км. Болванки отливают из железа.",
             "Груз можно отдать. Это безопасно, но слух разойдётся. Если пираты войдут, можно погибнуть.",
             "Комбайн вдали от дома могут ограбить, а не последний – и угнать.",
@@ -1040,6 +1122,7 @@ fn settings_page(settings: &Settings) -> Menu {
         |on, label: &str, switch| menu.add(format!("{} {label}", mark(on)), Choice::Switch(switch));
     line(settings.ether, "Журнал: разговоры в эфире", Switch::Ether);
     line(settings.ceres, "Журнал: объявления Цереры", Switch::Ceres);
+    line(settings.slow_down, "Время: замедлять до ×60, когда нападают пираты", Switch::SlowDown);
     for (volume, label) in [
         (Volume::All, "Звук: все события"),
         (Volume::Alarms, "Звук: только тревоги"),
@@ -1112,6 +1195,39 @@ mod tests {
     }
 
     /// Строка окна модуля про это, без лишних пробелов.
+    /// Состояния переработчика и принтера.
+    fn devices(game: &Game) -> [Section; 2] {
+        let sections = build(&Page::Module, game, &Settings::default()).items.into_iter();
+        let mut sections = sections.filter_map(|item| item.section);
+        [sections.next().unwrap(), sections.next().unwrap()]
+    }
+
+    /// Пункт меню модуля, в котором есть этот текст.
+    fn module_item(game: &Game, text: &str) -> String {
+        let items = build(&Page::Module, game, &Settings::default()).items;
+        let item = items.into_iter().find(|item| item.label.contains(text)).unwrap();
+        item.label.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn devices_say_what_they_are_doing() {
+        let mut game = Game::new(812);
+        let [processor, idle] = devices(&game);
+        assert_eq!((processor.state.as_str(), idle.state.as_str()), ("выключен", "свободен"));
+        assert_eq!((idle.done, idle.note.as_deref()), (None, Some("Запчасти: нет")));
+        game.execute(Command::SetProcessor(Processor::Fuel)).unwrap();
+        assert_eq!(devices(&game)[0].state, "стоит: мало воды");
+        assert_eq!(devices(&game)[0].color, Color::Yellow);
+
+        game.execute(Command::Print(Node::Panels)).unwrap();
+        game.speed = 4;
+        game.advance(Duration::from_secs(48));
+        let [_, busy] = devices(&game);
+        assert_eq!((busy.state.as_str(), busy.done), ("печатает солнечные панели, ещё 2 сут", Some(50)));
+        game.advance(Duration::from_secs(49));
+        assert_eq!(devices(&game)[1].note.as_deref(), Some("Запчасти: солнечные панели"));
+    }
+
     fn module_row(game: &Game, label: &str) -> String {
         let page = text(&Page::Module, game);
         let row = page.lines().find(|line| line.starts_with(label));
@@ -1125,7 +1241,8 @@ mod tests {
     fn module_page_counts_ready_fuel() {
         let mut game = Game::new(812);
         assert_eq!(module_row(&game, "Готово горючего"), "Готово горючего 40 т");
-        assert_eq!(module_row(&game, "Ещё из сырья"), "Ещё из сырья мало воды");
+        assert_eq!(module_item(&game, "→ горючее"), "○ вода и углеводороды → горючее мало воды");
+        assert_eq!(module_item(&game, "→ кислород"), "○ вода → кислород мало воды");
         let (ship, rock) = (game.view().ships[1].id, game.view().rocks[0].chart.rock);
         for good in [Good::Water, Good::Hydrocarbons] {
             let order = Order::Mine { rock, good, amount: Mass::tons(5), deliver: Depot::Home };
@@ -1133,8 +1250,15 @@ mod tests {
             game.speed = 4;
             game.advance(Duration::from_secs(4 * 24));
         }
-        let more = module_row(&game, "Ещё из сырья");
-        assert!(more.starts_with("Ещё из сырья 5,5 т за 4 сут"), "{more}");
+        let more = module_item(&game, "→ горючее");
+        assert!(more.contains("горючее 5,5 т за 4 сут"), "{more}");
+        let oxygen = module_item(&game, "→ кислород");
+        assert!(oxygen.contains("кислород 4,4 т за 4 сут"), "{oxygen}");
+        game.execute(Command::SetProcessor(Processor::Fuel)).unwrap();
+        assert_eq!(
+            (devices(&game)[0].state.as_str(), devices(&game)[0].color),
+            ("делает горючее", Color::Green)
+        );
     }
 
     #[test]
@@ -1152,7 +1276,7 @@ mod tests {
         game.advance(Duration::from_secs(9));
         let battle = labels(&game);
         assert_eq!(battle[..calm.len()], calm);
-        assert!(battle[FIRST_BATTLE_ITEM].starts_with("Подтвердить"), "{battle:?}");
+        assert!(battle[FIRST_BATTLE_ITEM].starts_with("Разрешить огонь"), "{battle:?}");
         game.execute(Command::Defend(Defence::Confirm)).unwrap();
         assert_eq!(labels(&game).len(), battle.len());
     }
@@ -1167,7 +1291,7 @@ mod tests {
         game.execute(Command::SetProcessor(Processor::Fuel)).unwrap();
         game.speed = 4;
         game.advance(Duration::from_secs(7 * 24));
-        assert_eq!(module_row(&game, "Ещё из сырья"), "Ещё из сырья мало углеводородов");
+        assert!(module_item(&game, "→ горючее").ends_with("мало углеводородов"));
         for line in text(&Page::Module, &game).lines() {
             assert!(line.chars().count() <= 41, "{line}");
         }
@@ -1187,6 +1311,11 @@ mod tests {
         assert_eq!(module_row(&game, "Железо"), "Железо 70 кг");
         game.execute(Command::Print(Node::Drill)).unwrap();
         let menu = build(&Page::Module, &game, &Settings::default());
-        assert!(menu.items.iter().any(|item| item.label.contains("Сейчас: бур, ещё 4 сут")));
+        assert!(
+            menu.items
+                .iter()
+                .filter_map(|item| item.section.as_ref())
+                .any(|one| one.state.contains("бур, ещё 4 сут"))
+        );
     }
 }

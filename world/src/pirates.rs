@@ -28,11 +28,25 @@ pub enum Guard {
 /// Приказ в бою.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Defence {
-    /// Это не камень: система целится всерьёз.
+    /// Разрешить огонь по кораблю: система целится всерьёз.
     Confirm,
     Laser,
     Slug,
     Yield,
+}
+
+/// По какому поводу пираты выходят на связь.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Threat {
+    /// Начали тормозить и требуют груз.
+    Demand,
+    /// Полчаса до абордажа.
+    Hurry,
+    /// В них впервые попали.
+    Hurt,
+    /// Режут люк.
+    Hatch,
+    Flee,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -143,7 +157,12 @@ impl Raid {
         }
     }
 
-    /// Без подтверждения система целится как в камень и попадает реже.
+    /// Огонь не разрешали, и сам старатель ещё не стрелял.
+    fn nobody_allowed(&self) -> bool {
+        !self.confirmed && !self.resisted
+    }
+
+    /// Без разрешения система целится нехотя и попадает реже.
     fn aimed(&self, percent: i64) -> i64 {
         if self.confirmed { percent } else { percent * UNCONFIRMED / 100 }
     }
@@ -354,6 +373,7 @@ impl World {
                         raid.stage = Stage::Boarding { until };
                     }
                     self.tell(owner, News::Boarding { until });
+                    self.tell_by_radio(owner, News::Threat(Threat::Hatch));
                     return;
                 }
                 let braking = arrive - now <= BRAKING;
@@ -365,10 +385,17 @@ impl World {
                     // Факел видно и без радара.
                     self.see_raid(owner);
                     self.tell(owner, News::StrangerBrakes { arrive });
+                    self.tell_by_radio(owner, News::Threat(Threat::Demand));
                     if guard == Guard::Yield {
                         self.yield_cargo(owner);
                         return;
                     }
+                }
+                if arrive - now == THREAT_AGAIN {
+                    self.tell_by_radio(owner, News::Threat(Threat::Hurry));
+                }
+                if guard == Guard::Fire && has_power {
+                    self.hold_fire(owner);
                 }
             }
             Stage::Boarding { until } if now >= until => return self.finish_boarding(owner),
@@ -392,15 +419,32 @@ impl World {
         }
     }
 
+    /// По людям стрелять запрещено, и пока стрелять рано, система об этом напоминает.
+    fn hold_fire(&mut self, owner: ProspectorId) {
+        let now = self.time;
+        let Some(raid) = self.raid(owner) else { return };
+        let step = HOLD_FIRE.iter().position(|left| raid.arrive - now == *left);
+        if let Some(step) = step.filter(|_| raid.nobody_allowed()) {
+            self.tell(owner, News::HoldingFire { step });
+        }
+    }
+
     /// Дежурный приказ: стрелять, когда есть надежда попасть. В упор сама система не стреляет: можно задеть себя.
     fn fire_by_itself(&mut self, owner: ProspectorId, home: usize) {
         let now = self.time;
         let Some(raid) = self.raid(owner) else { return };
+        let unasked = raid.nobody_allowed();
         let laser = now >= raid.laser_ready && raid.laser_chance(now).is_some();
         let reach = if raid.confirmed { SLUG_RANGE_SURE } else { SLUG_RANGE_ALONE };
         let gun = now >= raid.gun_ready && raid.distance(now) <= reach && raid.stage == Stage::Coming;
         let ship = &self.ships[home];
-        if laser && ship.battery > ship.battery_capacity() / 5 {
+        let laser = laser && ship.battery > ship.battery_capacity() / 5;
+        let slugs = ship.base.as_ref().map_or(0, |base| base.slugs);
+        let gun = gun && slugs > 0 && ship.battery > SLUG_ENERGY;
+        if unasked && (laser || gun) {
+            self.tell(owner, News::GaveUp);
+        }
+        if laser {
             let _ = self.fire_lasers(owner);
         }
         if gun {
@@ -512,10 +556,14 @@ impl World {
             }
             return;
         }
+        let first_hit = fright > 0 && raid.nerve == raid.grit;
         raid.nerve -= fright;
         if raid.nerve <= 0 {
             raid.stage = Stage::Leaving { since: now, loot: Stock::default() };
             self.tell(owner, News::RaidFled);
+            self.tell_by_radio(owner, News::Threat(Threat::Flee));
+        } else if first_hit {
+            self.tell_by_radio(owner, News::Threat(Threat::Hurt));
         }
     }
 
@@ -698,6 +746,8 @@ impl World {
 }
 
 const _: () = assert!(RAID_FLIGHT.0 > BRAKING + HOUR, "подлёт должен начинаться раньше торможения");
+const _: () =
+    assert!(HOLD_FIRE[0] < BRAKING && THREAT_AGAIN < BRAKING, "сначала торможение, потом разговоры");
 const _: () = assert!(BOARDING_TIME >= 5 * MINUTE);
 
 #[cfg(test)]

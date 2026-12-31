@@ -1,7 +1,9 @@
 //! Журнал: превращает события мира во фразы.
 
 use serde::{Deserialize, Serialize};
-use world::{DAY, Failure, HOUR, Mass, News, Node, Purchase, Refusal, RockKind, ShipId, Stock, Time, View};
+use world::{
+    DAY, Failure, HOUR, Mass, News, Node, Purchase, Refusal, RockKind, ShipId, Stock, Threat, Time, View,
+};
 
 use crate::format::*;
 use crate::settings::Settings;
@@ -210,6 +212,53 @@ const JOKES: [(&str, &str); 102] = [
     ("Модуль", "Паук в углу сплёл сеть. Пароль не говорит"),
 ];
 
+/// От этого имени в канал пишут пираты.
+pub const PIRATES: &str = "Пираты";
+
+/// Что говорят пираты. Выбор зависит от времени мира, поэтому два нападения редко звучат одинаково.
+fn threat(what: Threat, time: Time) -> &'static str {
+    let lines = match what {
+        Threat::Demand => [
+            "Мы знаем, сколько у тебя кислорода. Готовь груз и не трогай пушки",
+            "Не стреляй. Не зови соседей. Открой склад и жди",
+            "Кричи, если хочешь. Тут вакуум. Груз – к люку",
+            "Считай минуты. Мы пока посчитаем твой груз",
+        ],
+        Threat::Hurry => [
+            "Соседям до тебя неделя. Нам – полчаса",
+            "Мы тебя видим. Свет можешь не гасить",
+            "Не спишь? Правильно. Потом выспишься",
+            "Полчаса. Попрощайся со складом",
+        ],
+        Threat::Hurt => [
+            "Это ты зря. Теперь мы злые",
+            "Попал. Мы запомнили, откуда",
+            "Поцарапал краску. Краска дороже тебя",
+            "Мы хотели по-хорошему. Больше не хотим",
+        ],
+        Threat::Hatch => [
+            "Тук-тук",
+            "Открывай. Всё равно откроем",
+            "Отойди от люка. Или не отходи",
+            "Мы уже здесь. Чувствуешь, дует?",
+        ],
+        Threat::Flee => [
+            "Живи пока. Мы тебя запомнили",
+            "Космос маленький. Встретимся",
+            "Болванки у тебя кончатся раньше, чем мы",
+            "Спи спокойно. Если сможешь",
+        ],
+    };
+    lines[time as usize % lines.len()]
+}
+
+/// Как система отговаривается, чтобы не стрелять по людям.
+const EXCUSES: [&str; 3] = [
+    "На корабле люди, по людям стрелять запрещено. Жду разрешения. Защита – B",
+    "Попросил их отойти. Отказались. Стрелять всё равно нельзя",
+    "Перечитал инструкцию. Стрелять нельзя. Про валенок на пульте ничего не сказано",
+];
+
 pub fn failure(why: Failure) -> String {
     let text = match why {
         Failure::Overloaded { excess } => {
@@ -411,7 +460,7 @@ fn phrase(view: &View, time: Time, news: &News) -> (String, String, Tone) {
             (telescope(), format!("Вижу {}: холодный, как камень", from(*ship)), Bad)
         }
         News::PirateNotice => {
-            let text = "В районе видели корабли без позывных. Держите болванки сухими. Оружие, напоминаем, запрещено";
+            let text = "В районе видели корабли без позывных. Оружие, напоминаем, запрещено. Держите болванки сухими. Защита – B";
             (ceres(), text.into(), Bad)
         }
         News::ColdRock { arrive } => {
@@ -423,19 +472,27 @@ fn phrase(view: &View, time: Time, news: &News) -> (String, String, Tone) {
         }
         News::StrangerSeen { arrive } => {
             let text = format!(
-                "Метеорит, идёт прямо на нас. Позывных нет. Будет через {}. Защита – B",
+                "Возможно, метеорит. Идёт прямо на нас, позывных нет. Будет через {}. Защита – B",
                 duration(arrive - time)
             );
             (radar(), text, Deadly)
         }
         News::StrangerBrakes { arrive } => {
             let text = format!(
-                "Метеорит тормозит. Метеорит просит не стрелять и приготовить груз. Осталось {}",
+                "Тормозит. Метеориты не тормозят. Это пираты! Будут через {}",
                 duration(arrive - time)
             );
             (radar(), text, Deadly)
         }
-        News::TargetConfirmed => (radar(), "Записал: не камень. Целюсь как следует".into(), Good),
+        News::Threat(what) => (PIRATES.into(), threat(*what, time).into(), Deadly),
+        News::HoldingFire { step } => (guns(), EXCUSES.get(*step).copied().unwrap_or(EXCUSES[0]).into(), Bad),
+        News::GaveUp => {
+            let text = "Держался сколько мог. Ой. На пульт упал валенок, код 114";
+            (guns(), text.into(), Bad)
+        }
+        News::TargetConfirmed => {
+            (guns(), "Разрешение получено. Спасибо, самому мне нельзя. Целюсь как следует".into(), Good)
+        }
         News::Lasers { shots, hits } => {
             let text = match (shots, hits) {
                 (1, 0) => "Лазер: мимо".into(),
@@ -444,31 +501,31 @@ fn phrase(view: &View, time: Time, news: &News) -> (String, String, Tone) {
             };
             (guns(), text, if *hits > 0 { Good } else { Calm })
         }
-        News::Slug { hit: true } => (guns(), "Болванка попала. Валенок на пульте, код 114".into(), Good),
+        News::Slug { hit: true } => (guns(), "Болванка попала".into(), Good),
         News::Slug { hit: false } => (guns(), "Болванка ушла мимо. Жалко болванку".into(), Calm),
         News::HitOurselves { node: what } => {
             (guns(), format!("Задели и себя. Сломано: {}", node(*what)), Bad)
         }
         News::TheyHit { node: what } => (module(), format!("В нас попали. Сломано: {}", node(*what)), Deadly),
-        News::RaidFled => (radar(), "Метеорит передумал и улетает".into(), Good),
-        News::RaidOutrun => (radar(), "Метеорит отстал: тормозить ему уже не за кем".into(), Good),
+        News::RaidFled => (radar(), "Пираты передумали и улетают".into(), Good),
+        News::RaidOutrun => (radar(), "Погоня отстала: тормозить ей уже не за кем".into(), Good),
         News::Boarding { until } => {
             let text = format!("Стучат. Режут люк, хватит его на {}", duration(until - time));
             (module(), text, Deadly)
         }
         News::Yielded { cargo } if cargo.total() < Mass::kg(1) => {
-            ("Пираты".into(), "Посмотрели ваш склад. Держитесь там. Улетаем".into(), Calm)
+            (PIRATES.into(), "Посмотрели ваш склад. Держитесь там. Улетаем".into(), Deadly)
         }
         News::Yielded { cargo } => {
             let text = format!("Приятно иметь дело. Взяли {}", list_of(cargo));
-            ("Пираты".into(), text, Bad)
+            (PIRATES.into(), text, Deadly)
         }
         News::Plundered { cargo } if cargo.total() < Mass::kg(1) => {
             (module(), "Вошли, осмотрелись и ушли: брать нечего".into(), Bad)
         }
         News::Plundered { cargo } => (module(), format!("Вас ограбили. Унесли {}", list_of(cargo)), Deadly),
         News::LootDropped { cargo } => {
-            (radar(), format!("Метеорит роняет груз: {}. Подобрали", list_of(cargo)), Good)
+            (radar(), format!("Пираты бросили груз: {}. Подобрали", list_of(cargo)), Good)
         }
         News::Captured { money: paid } => {
             let text = format!(
@@ -557,6 +614,16 @@ mod tests {
         let quiet = Settings { ceres: false, ..all };
         assert_eq!(count(quiet), JOKES.len() + 1 - from("Церера"));
         assert!(journal.visible(&quiet).last().unwrap().text.contains("Приняли"));
+    }
+
+    #[test]
+    fn pirates_do_not_repeat_themselves() {
+        for what in [Threat::Demand, Threat::Hurry, Threat::Hurt, Threat::Hatch, Threat::Flee] {
+            let said: BTreeSet<_> = (0..4).map(|time| threat(what, time)).collect();
+            assert_eq!(said.len(), 4, "{what:?}");
+            assert!(said.iter().all(|text| text.chars().count() <= 90));
+        }
+        assert_eq!(EXCUSES.len(), world::balance::HOLD_FIRE.len());
     }
 
     #[test]

@@ -23,6 +23,8 @@ pub struct Settings {
     /// Показывать объявления Цереры. Продажи и оплата видны всегда.
     pub ceres: bool,
     pub volume: Volume,
+    /// Замедлять время, когда нападают пираты.
+    pub slow_down: bool,
     /// Играть звук не на чем. Это не выбор игрока, поэтому в файл не пишется.
     #[serde(skip)]
     pub mute: bool,
@@ -30,7 +32,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { ether: true, ceres: true, volume: Volume::All, mute: false }
+        Settings { ether: true, ceres: true, volume: Volume::All, slow_down: true, mute: false }
     }
 }
 
@@ -39,6 +41,7 @@ impl Default for Settings {
 pub enum Switch {
     Ether,
     Ceres,
+    SlowDown,
     Volume(Volume),
 }
 
@@ -47,6 +50,7 @@ impl Settings {
         match what {
             Switch::Ether => self.ether = !self.ether,
             Switch::Ceres => self.ceres = !self.ceres,
+            Switch::SlowDown => self.slow_down = !self.slow_down,
             Switch::Volume(volume) => self.volume = volume,
         }
     }

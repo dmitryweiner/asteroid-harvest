@@ -9,7 +9,7 @@ use std::sync::mpsc::{SyncSender, sync_channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use world::News;
+use world::{News, Threat};
 
 use crate::game::Heard;
 use crate::settings::Volume;
@@ -93,6 +93,10 @@ impl Cue {
             News::Broken { .. } | News::BatteryDead { .. } => Cue::Broken,
             News::OxygenLow { .. } => Cue::Oxygen,
             News::TargetConfirmed => Cue::Accepted,
+            News::Threat(Threat::Hurry) => Cue::Raid,
+            // Здесь в ту же секунду звучит радар, модуль или сам выстрел.
+            News::Threat(_) | News::GaveUp => return None,
+            News::HoldingFire { .. } => Cue::Trouble,
             News::Cast { .. } => Cue::Done,
             News::Captured { .. } => Cue::Coin,
             News::RaidFled | News::RaidOutrun | News::AmbushEscaped { .. } | News::AmbushRepelled { .. } => {

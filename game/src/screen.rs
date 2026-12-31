@@ -12,8 +12,8 @@ use world::{Location, Look, Place, Point, RaidPhase, ShipKind, ShipView, View};
 use crate::app::App;
 use crate::format::*;
 use crate::game::SPEEDS;
-use crate::journal::{Entry, Tone};
-use crate::menu;
+use crate::journal::{Entry, PIRATES, Tone};
+use crate::menu::{self, Section};
 use crate::portrait::{self, Size};
 use crate::radar;
 use crate::rock_picture;
@@ -133,6 +133,10 @@ fn entry_lines(entry: &Entry, width: usize) -> Vec<Line<'static>> {
         Tone::Bad => Color::Yellow,
         Tone::Deadly => Color::LightRed,
     };
+    // Пиратов видно сразу: и имя, и слова красные и жирные.
+    let pirates = entry.source == PIRATES;
+    let name = if pirates { Style::new().fg(color).bold() } else { Style::new().fg(Color::Cyan) };
+    let words = if pirates { name } else { Style::new().fg(color) };
     let indent = time.chars().count();
     let rows = wrap(&entry.text, width.saturating_sub(indent), source.chars().count());
     rows.into_iter()
@@ -141,11 +145,11 @@ fn entry_lines(entry: &Entry, width: usize) -> Vec<Line<'static>> {
             if row == 0 {
                 Line::from(vec![
                     time.clone().fg(Color::DarkGray),
-                    source.clone().fg(Color::Cyan),
-                    text.fg(color),
+                    Span::styled(source.clone(), name),
+                    Span::styled(text, words),
                 ])
             } else {
-                Line::from(vec![" ".repeat(indent).into(), text.fg(color)])
+                Line::from(vec![" ".repeat(indent).into(), Span::styled(text, words)])
             }
         })
         .collect()
@@ -329,10 +333,6 @@ fn draw_telescope(frame: &mut Frame, inner: Rect, app: &App, view: &View) {
     let width = if app.expanded { 32 } else { 22 };
     let [sky, data] =
         Layout::horizontal([Constraint::Fill(1), Constraint::Length(width)]).spacing(1).areas(inner);
-    // На мелком увеличении подписи сливаются.
-    let names = app.expanded && app.sky.field() <= 180.0;
-    sky::draw(frame.buffer_mut(), sky, &app.sky, view, names);
-
     let mut lines = Vec::new();
     if let Some(watch) = &view.base.telescope {
         let band = match watch.look {
@@ -362,7 +362,31 @@ fn draw_telescope(frame: &mut Frame, inner: Rect, app: &App, view: &View) {
     if view.base.telescope.is_none() && lines.len() < 3 {
         lines.push(Line::from("T – навести".fg(Color::DarkGray)));
     }
-    frame.render_widget(Paragraph::new(lines).fg(Color::Gray).wrap(Wrap { trim: true }), data);
+    let mut text = Buffer::empty(data);
+    Paragraph::new(lines).fg(Color::Gray).wrap(Wrap { trim: true }).render(data, &mut text);
+    // В раскрытом окне небо во всю ширину, текст лежит поверх него. В маленьком текст закрыл бы половину неба.
+    let sky = if app.expanded { inner } else { sky };
+    let covered = strips(&text);
+    // На мелком увеличении подписи сливаются.
+    let names = app.expanded && app.sky.field() <= 180.0;
+    let buffer = frame.buffer_mut();
+    sky::draw(buffer, sky, &app.sky, view, names, &covered);
+    for (y, from, to) in covered {
+        for x in from.max(sky.left())..=to.min(inner.right() - 1) {
+            // Вокруг слов по пустой клетке, чтобы звёзды к ним не прилипали.
+            buffer[(x, y)] = text.cell((x, y)).cloned().unwrap_or_default();
+        }
+    }
+}
+
+/// Где в буфере есть текст: каждая непустая строка и по клетке с обеих сторон от неё.
+fn strips(text: &Buffer) -> Vec<sky::Strip> {
+    let area = text.area;
+    let rows = area.rows().filter_map(|row| {
+        let last = (row.left()..row.right()).rev().find(|x| text[(*x, row.y)].symbol() != " ")?;
+        Some((row.y, row.left().saturating_sub(1), last + 1))
+    });
+    rows.collect()
 }
 
 // --- Шапка и подсказки ---
@@ -450,7 +474,8 @@ fn draw_hints(frame: &mut Frame, area: Rect, app: &App) {
     {
         let away = match raid.phase {
             RaidPhase::Boarding { .. } => "Пираты режут люк!".into(),
-            _ => format!("Без позывных, до него {}!", distance(raid.distance)),
+            RaidPhase::Coasting => format!("Без позывных, до него {}!", distance(raid.distance)),
+            _ => format!("Пираты, до них {}!", distance(raid.distance)),
         };
         let text = format!(" {away}  B защита  R радар  Пробел пауза  1-5 время").fg(Color::LightRed);
         frame.render_widget(Line::from(text), area);
@@ -487,6 +512,24 @@ fn draw_hints(frame: &mut Frame, area: Rect, app: &App) {
 /// Столько пунктов меню должно быть видно сразу, чтобы рядом с ними поместился ещё и рисунок.
 const MENU_ROWS: usize = 8;
 
+/// Заголовок раздела: прибор, шкала, если он занят, и что он делает.
+fn section_line(section: &Section, width: usize) -> Line<'static> {
+    const CELLS: usize = 10;
+    let mut spans = vec!["── ".fg(Color::DarkGray), section.title.fg(Color::Cyan).bold(), " ".into()];
+    if let Some(done) = section.done {
+        let filled = (done.clamp(0, 100) as usize * CELLS).div_ceil(100);
+        spans.push(" ".into());
+        spans.push("█".repeat(filled).fg(section.color));
+        spans.push("░".repeat(CELLS - filled).fg(Color::DarkGray));
+    }
+    if !section.state.is_empty() {
+        spans.push(format!(" {} ", section.state).fg(section.color));
+    }
+    let taken: usize = spans.iter().map(|span| span.content.chars().count()).sum();
+    spans.push("─".repeat((width + 2).saturating_sub(taken)).fg(Color::DarkGray));
+    Line::from(spans)
+}
+
 fn draw_menu(frame: &mut Frame, area: Rect, app: &App) {
     let Some((page, selected)) = app.menus.last() else { return };
     let menu = menu::build(page, &app.game, &app.settings);
@@ -506,26 +549,40 @@ fn draw_menu(frame: &mut Frame, area: Rect, app: &App) {
             (text, picture) = (narrow, Some(one));
         }
     }
-    let gap = usize::from(!text.is_empty() && !menu.items.is_empty());
-    let rows = menu.items.len().min(most.saturating_sub(text.len() + gap));
+    let selected = (*selected).min(menu.items.len().saturating_sub(1));
+    let mut list: Vec<Line> = Vec::new();
+    let mut current = 0;
+    for (index, item) in menu.items.iter().enumerate() {
+        if let Some(section) = &item.section {
+            list.push(section_line(section, inner_width));
+            for row in section.note.iter().flat_map(|note| wrap(note, inner_width, 0)) {
+                list.push(Line::from(format!(" {row}").fg(Color::Gray)));
+            }
+        }
+        let label = format!(" {:<inner_width$} ", item.label);
+        if index == selected {
+            // Первый пункт виден вместе с заголовком.
+            current = if index == 0 { 0 } else { list.len() };
+            list.push(Line::from(label.fg(Color::Black).bg(Color::Gray)));
+        } else {
+            list.push(Line::from(label));
+        }
+    }
+    // Заголовок отделяет пункты и без пустой строки.
+    let headed = menu.items.first().is_some_and(|item| item.section.is_some());
+    let gap = usize::from(!text.is_empty() && !menu.items.is_empty() && !headed);
+    let rows = list.len().min(most.saturating_sub(text.len() + gap));
     let height = (text.len() + gap + rows + 2).min(area.height as usize) as u16;
     let popup =
         Rect { x: area.x + (area.width - width) / 2, y: area.y + (area.height - height) / 2, width, height };
-    let selected = (*selected).min(menu.items.len().saturating_sub(1));
     // Выбранная строка по возможности посередине.
-    let first = selected.saturating_sub(rows / 2).min(menu.items.len() - rows);
+    let first = current.saturating_sub(rows / 2).min(list.len() - rows);
+    let hidden = rows < list.len();
     let mut lines: Vec<Line> = text.into_iter().map(|line| Line::from(format!(" {line}"))).collect();
     lines.extend((0..gap).map(|_| Line::default()));
-    for (index, item) in menu.items.iter().enumerate().skip(first).take(rows) {
-        let label = format!(" {:<inner_width$} ", item.label);
-        lines.push(if index == selected {
-            Line::from(label.fg(Color::Black).bg(Color::Gray))
-        } else {
-            Line::from(label)
-        });
-    }
+    lines.extend(list.into_iter().skip(first).take(rows));
     let mut block = panel(menu.title).border_style(Style::new().fg(Color::Gray));
-    if rows < menu.items.len() {
+    if hidden {
         block = block
             .title_bottom(Line::from(format!(" {} из {} ", selected + 1, menu.items.len())).right_aligned());
     }
@@ -804,6 +861,23 @@ mod tests {
     }
 
     #[test]
+    fn stars_shine_around_the_telescope_caption() {
+        let mut app = app();
+        app.window = Window::Telescope;
+        app.expanded = true;
+        let text = rendered(&app, 120, 40);
+        // Без рамки окна и кавычек, в которых тест печатает строки.
+        let rows: Vec<Vec<char>> = text.lines().map(|line| line.chars().collect()).collect();
+        let caption =
+            rows.iter().position(|row| row.iter().collect::<String>().contains("T – навести")).unwrap();
+        assert!(rows[caption - 1].iter().collect::<String>().contains(" Церера, 1 млн км "), "{text}");
+        let stars = |rows: &[Vec<char>]| {
+            rows.iter().flat_map(|row| &row[90..118]).filter(|symbol| "*.'".contains(**symbol)).count()
+        };
+        assert!(stars(&rows[caption + 1..38]) > 20, "{text}");
+    }
+
+    #[test]
     fn silent_ship_is_marked_as_probably_broken() {
         let mut app = app();
         app.game = silent_game();
@@ -869,20 +943,59 @@ mod tests {
         app.game.world.rehearse_raid(crate::game::ME, 2 * world::HOUR);
         app.game.speed = 3;
         app.advance(std::time::Duration::from_secs(9));
+        assert!(rendered(&app, 80, 24).contains("Время замедлено до ×60"));
+        app.advance(std::time::Duration::from_secs(5));
         let text = rendered(&app, 80, 24);
         assert!(
             text.contains("НАПАДЕНИЕ") && text.contains("B защита  R радар  Пробел пауза  1-5 время"),
             "{text}"
         );
         app.press(KeyCode::Char('r'));
-        assert!(rendered(&app, 80, 24).contains("Без позывных: "));
+        assert!(rendered(&app, 80, 24).contains("Пираты: "));
         app.press(KeyCode::Char('b'));
         let text = rendered(&app, 80, 24);
         for part in
-            ["Пираты тормозят", "Подтвердить цель", "Залп лазером", "Отдать груз", "Без меня: стрелять"]
+            ["Пираты тормозят", "Разрешить огонь", "Залп лазером", "Отдать груз", "Без меня: стрелять"]
         {
             assert!(text.contains(part), "нет «{part}»:\n{text}");
         }
+    }
+
+    #[test]
+    fn module_menu_shows_its_devices_on_the_smallest_screen() {
+        let mut app = app();
+        app.game.execute(world::Command::Print(world::Node::Transmitter)).unwrap();
+        app.press(KeyCode::Char('m'));
+        let text = rendered(&app, 80, 24);
+        for part in [
+            "── Переработчик  выключен ──",
+            "── 3D-принтер  ░░░░░░░░░░ печатает передатчик, ещё 4 сут",
+            "Запчасти: нет",
+        ] {
+            assert!(text.contains(part), "нет «{part}»:\n{text}");
+        }
+        // До последнего пункта можно дойти.
+        for _ in 0..8 {
+            app.press(KeyCode::Down);
+        }
+        assert!(rendered(&app, 80, 24).contains("Защита от пиратов"));
+    }
+
+    #[test]
+    fn pirates_write_in_red() {
+        let entry = |source: &str| Entry {
+            time: 0,
+            source: source.into(),
+            text: "Мы тебя видим. Свет можешь не гасить".into(),
+            tone: Tone::Deadly,
+        };
+        let colors = |source| {
+            let lines = entry_lines(&entry(source), 30);
+            assert!(lines.len() > 1);
+            lines[0].spans[1..].iter().map(|span| span.style.fg.unwrap()).collect::<Vec<_>>()
+        };
+        assert_eq!(colors(PIRATES), [Color::LightRed, Color::LightRed]);
+        assert_eq!(colors("Радар"), [Color::Cyan, Color::LightRed]);
     }
 
     #[test]

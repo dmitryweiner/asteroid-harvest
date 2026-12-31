@@ -32,7 +32,7 @@ pub use flight::{Leg, travel_time};
 pub use goods::{Good, Node, Parts, Stock};
 pub use news::{Event, Failure, News};
 pub use orders::{Depot, Destination, Estimate, Order, Task, propellant_in};
-pub use pirates::{Defence, Guard, RaidPhase, RaidView};
+pub use pirates::{Defence, Guard, RaidPhase, RaidView, Threat};
 pub use reports::Report;
 pub use rocks::{Rock, RockId, RockKind};
 pub use ships::{Location, Place, Ship, ShipId, ShipKind};
