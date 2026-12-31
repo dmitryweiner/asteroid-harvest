@@ -13,6 +13,11 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 world = { package = "asteroid-harvest-world", path = "../world" }
 
+# Звуковая карта. На Linux для этого понадобилась бы общая библиотека ALSA, а программа статическая: там звук играет
+# aplay или play.
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+cpal = "0.18.2"
+
 # Пакет для Debian и Ubuntu, его делает scripts/package.sh. Программа статическая, а играть звук ей помогает aplay или play.
 [package.metadata.deb]
 maintainer = "Dmitry Weiner <dmitryweiner@users.noreply.github.com>"

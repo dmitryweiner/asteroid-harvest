@@ -23,11 +23,14 @@ pub struct Settings {
     /// Показывать объявления Цереры. Продажи и оплата видны всегда.
     pub ceres: bool,
     pub volume: Volume,
+    /// Играть звук не на чем. Это не выбор игрока, поэтому в файл не пишется.
+    #[serde(skip)]
+    pub mute: bool,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { ether: true, ceres: true, volume: Volume::All }
+        Settings { ether: true, ceres: true, volume: Volume::All, mute: false }
     }
 }
 

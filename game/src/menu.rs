@@ -918,6 +918,13 @@ fn settings_page(settings: &Settings) -> Menu {
     menu.say(
         "Скрытые записи не пропадают: включите обратно, и они на месте. Продажи и всё важное видно всегда.",
     );
+    if settings.mute {
+        menu.say(if cfg!(target_os = "linux") {
+            "Звук не играет: нужна программа aplay (пакет alsa-utils) или play (sox)."
+        } else {
+            "Звук не играет: звуковая карта не отвечает."
+        });
+    }
     let mark = |on: bool| if on { "[x]" } else { "[ ]" };
     let mut line =
         |on, label: &str, switch| menu.add(format!("{} {label}", mark(on)), Choice::Switch(switch));

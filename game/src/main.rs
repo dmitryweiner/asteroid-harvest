@@ -12,6 +12,7 @@ mod save;
 mod screen;
 mod settings;
 mod sky;
+mod sound;
 mod windows;
 
 use std::io;
@@ -24,6 +25,7 @@ use ratatui::crossterm::event::{self, Event, KeyEventKind};
 use app::{App, Wish};
 use game::Game;
 use settings::Settings;
+use sound::Beeper;
 
 /// Кадр. Чаще незачем: спешить тут некуда.
 const FRAME: Duration = Duration::from_millis(50);
@@ -61,6 +63,7 @@ fn play(terminal: &mut DefaultTerminal, app: &mut App, path: &Path) -> io::Resul
     let mut last = Instant::now();
     let mut saved = Instant::now();
     let mut settings = app.settings;
+    let mut beeper = Beeper::new();
     loop {
         terminal.draw(|frame| screen::draw(frame, app))?;
         let deadline = last + FRAME;
@@ -91,6 +94,10 @@ fn play(terminal: &mut DefaultTerminal, app: &mut App, path: &Path) -> io::Resul
         let was_over = app.over;
         app.advance((now - last).min(LONGEST_STEP));
         last = now;
+        if let Some(cue) = app.cue.take() {
+            beeper.play(cue, now);
+        }
+        app.settings.mute = beeper.is_mute();
         if app.over && !was_over {
             save::erase(path)?;
         } else if !app.over && saved.elapsed() >= SAVE_EVERY {

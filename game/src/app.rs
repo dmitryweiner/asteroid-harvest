@@ -7,11 +7,12 @@ use world::{Command, News, RockId};
 
 use crate::format;
 use crate::game::{Game, Heard};
-use crate::journal::refusal;
+use crate::journal::{hidden, refusal};
 use crate::menu::{self, Choice, Page};
 use crate::radar::RadarEye;
 use crate::settings::Settings;
 use crate::sky::SkyEye;
+use crate::sound::Cue;
 use crate::windows::{MapEye, Window};
 
 /// Столько держится подсказка внизу экрана.
@@ -38,6 +39,8 @@ pub struct App {
     /// Настоящее время без пауз: по нему движутся рисунки.
     pub clock: Duration,
     pub settings: Settings,
+    /// Звук, который пора сыграть.
+    pub cue: Option<Cue>,
     toast: Option<(String, Duration)>,
     /// Старатель погиб.
     pub over: bool,
@@ -66,6 +69,7 @@ impl App {
             ship: 0,
             clock: Duration::ZERO,
             settings: Settings::default(),
+            cue: None,
             toast: None,
             over: false,
         }
@@ -108,6 +112,11 @@ impl App {
     /// Разбирает, что случилось в мире.
     fn hear(&mut self) {
         for heard in self.game.take_heard() {
+            let unheard =
+                matches!(heard, Heard::Chatter(source, text) if hidden(&self.settings, source, text));
+            if let Some(cue) = Cue::of(&heard).filter(|_| !unheard) {
+                self.sound(cue);
+            }
             if let Heard::News(News::RockSeen { rock } | News::SpectrumTaken { rock, .. }) = heard {
                 if self.menus.is_empty() && !self.radar.open {
                     self.picture = Some(rock);
@@ -195,6 +204,13 @@ impl App {
             _ => {}
         }
         Wish::Continue
+    }
+
+    /// Из нескольких звуков за кадр остаётся самый важный.
+    fn sound(&mut self, cue: Cue) {
+        if cue.allowed(self.settings.volume) {
+            self.cue = self.cue.max(Some(cue));
+        }
     }
 
     fn watching_ships(&self) -> bool {
@@ -340,6 +356,7 @@ impl App {
             }
             Err(why) => {
                 self.say(refusal(why));
+                self.sound(Cue::Refused);
                 false
             }
         }
@@ -366,6 +383,7 @@ fn latin(letter: char) -> char {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::Volume;
     use world::{Destination, Location, Look, Order, Processor};
 
     fn app() -> App {
@@ -564,6 +582,37 @@ mod tests {
         // Чужая клавиша закрывает снимок и делает своё дело.
         type_keys(&mut app, "s");
         assert_eq!((app.picture, app.menus.len()), (None, 1));
+    }
+
+    #[test]
+    fn events_are_heard_unless_switched_off() {
+        let departure = |volume| {
+            let mut app = app();
+            app.settings.volume = volume;
+            let ship = app.game.view().ships[1].id;
+            let order = Order::Fly { to: Destination::Ceres };
+            app.game.execute(Command::Order { ship, order, repeat: false }).unwrap();
+            app.game.speed = 2;
+            app.advance(Duration::from_secs(1));
+            app.cue
+        };
+        assert_eq!(departure(Volume::All), Some(Cue::Launch), "из всех звуков – самый важный");
+        assert_eq!(departure(Volume::Alarms), None);
+        assert_eq!(departure(Volume::Silence), None);
+    }
+
+    #[test]
+    fn hidden_chatter_is_silent() {
+        let loudest = |ether, ceres| {
+            let mut app = app();
+            (app.settings.ether, app.settings.ceres) = (ether, ceres);
+            app.game.speed = 4;
+            app.advance(Duration::from_secs(24 * 20));
+            app.cue
+        };
+        assert_eq!(loudest(true, true), Some(Cue::Announcement));
+        assert_eq!(loudest(true, false), Some(Cue::Static));
+        assert_eq!(loudest(false, false), None);
     }
 
     #[test]
