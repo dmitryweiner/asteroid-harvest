@@ -8,6 +8,7 @@ use crate::charts::Chart;
 use crate::dice::Dice;
 use crate::goods::{Good, Node};
 use crate::news::Event;
+use crate::pirates::Danger;
 use crate::rocks::{Rock, RockId, RockKind};
 use crate::ships::{Place, Ship, ShipId, ShipKind};
 use crate::units::{HOUR, Mass, Point, Time};
@@ -33,6 +34,8 @@ pub struct Prospector {
     /// Долг Церере за помощь.
     #[serde(default)]
     pub debt: i64,
+    #[serde(default)]
+    pub(crate) danger: Danger,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -44,6 +47,9 @@ pub struct World {
     pub(crate) ships: Vec<Ship>,
     /// Новости, которые игра ещё не забрала.
     pub(crate) events: Vec<Event>,
+    /// Случайность пиратов. Своя, чтобы остальной мир от них не менялся.
+    #[serde(default)]
+    pub(crate) pirate_dice: Option<Dice>,
 }
 
 impl World {
@@ -56,6 +62,7 @@ impl World {
             prospectors: Vec::new(),
             ships: Vec::new(),
             events: Vec::new(),
+            pirate_dice: None,
         };
         world.settle();
         while world.rocks.len() < ROCK_COUNT {
@@ -99,6 +106,7 @@ impl World {
             if new_hour {
                 self.check_oxygen(who);
             }
+            self.run_pirates(who);
         }
     }
 
@@ -132,6 +140,7 @@ impl World {
             charts: Vec::new(),
             help_at: None,
             debt: 0,
+            danger: Danger::for_newcomer(),
         });
         // Первый комбайн зовут именно так. Если из букв сложилось слово, то это случайность.
         let name = if id.0 == 0 { "YOLO812".to_string() } else { self.new_name() };

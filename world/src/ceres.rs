@@ -102,6 +102,7 @@ impl World {
         let money = money - held;
         who.debt -= held;
         who.money += money;
+        who.danger.hear_of_sale(money + held);
         // Квитанцию присылает Церера, поэтому она приходит, даже если сам корабль молчит.
         self.tell_by_radio(owner, News::Sold { ship: self.ships[index].id, good, mass, money, held });
     }

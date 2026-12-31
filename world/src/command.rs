@@ -8,6 +8,7 @@ use crate::charts::Look;
 use crate::goods::{Good, Node};
 use crate::news::News;
 use crate::orders::{Destination, Order, Task};
+use crate::pirates::{Defence, Guard};
 use crate::ships::{Place, ShipId, ShipKind};
 use crate::units::Mass;
 use crate::world::{ProspectorId, World};
@@ -28,6 +29,12 @@ pub enum Command {
     CallForHelp,
     SetProcessor(Processor),
     Print(Node),
+    /// Отлить болванки для рельсотрона.
+    CastSlugs,
+    /// Дежурный приказ противометеоритной системе.
+    Guard(Guard),
+    /// Приказ в бою.
+    Defend(Defence),
     /// Навести телескоп. Прежнее наблюдение прерывается.
     Observe(Look),
     /// Починить запчастью, которая есть рядом. Исправный узел тоже можно заменить, чтобы сбросить износ.
@@ -93,6 +100,16 @@ pub enum Refusal {
     AlreadyCalled,
     /// Звать на помощь рано: кислорода хватает и никто не застрял.
     NotInTrouble,
+    /// Стрелять не в кого.
+    NoTarget,
+    /// Из этого оружия пока не достать.
+    OutOfRange,
+    /// Оружие ещё не готово.
+    NotReady,
+    NoSlugs,
+    NoIron,
+    /// Не хватает заряда.
+    NoPower,
 }
 
 impl World {
@@ -124,6 +141,12 @@ impl World {
                 Ok(())
             }
             Command::Print(node) => self.print(owner, node),
+            Command::CastSlugs => self.cast_slugs(owner),
+            Command::Guard(guard) => {
+                self.ships[home].base.as_mut().expect("у модуля есть хозяйство").guard = guard;
+                Ok(())
+            }
+            Command::Defend(what) => self.defend(owner, what),
             Command::Observe(look) => self.point_telescope(owner, look),
             Command::Repair { ship, node } => {
                 let index = self.own_ship(owner, ship)?;

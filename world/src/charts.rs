@@ -259,6 +259,7 @@ impl World {
                 for index in &unknown {
                     self.observe(owner, *index, self.time, TELESCOPE_DRIFT_ERROR);
                 }
+                self.notice_cold_rock(owner);
                 News::Surveyed { found: unknown.len() as i64 }
             }
         };

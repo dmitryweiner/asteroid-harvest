@@ -2,13 +2,13 @@
 
 use ratatui::style::Color;
 use world::balance::{
-    HARVESTER_HOLD, PENSION, PRINT_COST, SOS_BREATH_DAYS, SOS_COST, SOS_WAIT, SPECTRUM_RANGE, SURVEY_RANGE,
-    price,
+    CAST_IRON, CAST_SLUGS, HARVESTER_HOLD, LASER_ENERGY, LASER_RANGE, PENSION, PRINT_COST, SLUG_RANGE,
+    SOS_BREATH_DAYS, SOS_COST, SOS_WAIT, SPECTRUM_RANGE, SURVEY_RANGE, price,
 };
 use world::{
-    Command, DAY, Depot, Destination, Good, Location, Look, Mass, Node, Order, Place, Point, Processor,
-    Purchase, RockId, RockKind, RockView, ShipId, ShipKind, ShipView, View, fuel_from_raw, fuel_per_day,
-    propellant_in, raw_for_fuel,
+    Command, DAY, Defence, Depot, Destination, Good, Guard, Location, Look, Mass, Node, Order, Place, Point,
+    Processor, Purchase, RaidPhase, RaidView, RockId, RockKind, RockView, ShipId, ShipKind, ShipView, View,
+    fuel_from_raw, fuel_per_day, propellant_in, raw_for_fuel,
 };
 
 use crate::format::*;
@@ -43,6 +43,8 @@ pub enum Page {
     BuyGood(Good),
     SellGood,
     Sos,
+    /// Пушки, дежурный приказ и бой.
+    Defence,
     Telescope,
     LookAt(RockId),
     Help,
@@ -264,6 +266,7 @@ pub fn build(page: &Page, game: &Game, settings: &Settings) -> Menu {
             menu
         }
         Page::Sos => sos_page(view),
+        Page::Defence => defence_page(view),
         Page::Telescope => telescope_page(view),
         Page::LookAt(id) => {
             let mut menu = Menu::new(rock(*id));
@@ -648,13 +651,13 @@ fn module_page(view: &View) -> Menu {
     menu.say("");
     menu.say(row("Готово горючего", propellant_in(hold)));
     let raw = fuel_from_raw(hold);
-    let why = if raw >= Mass::kg(1) {
-        format!("за {}", duration(raw.times(fuel_per_day().per_second_of_day())))
+    menu.say(if raw >= Mass::kg(1) {
+        let time = duration(raw.times(fuel_per_day().per_second_of_day()));
+        format!("{}  за {time}", row("Ещё из сырья", raw))
     } else {
         let missing = if hold[Good::Water] < Mass::kg(1) { Good::Water } else { Good::Hydrocarbons };
-        format!("мало {}", genitive(missing))
-    };
-    menu.say(format!("{}  {why}", row("Ещё из сырья", raw)));
+        format!("Ещё из сырья     мало {}", genitive(missing))
+    });
     let parts: Vec<String> = Node::ALL
         .into_iter()
         .filter(|part| module.report.parts.count(*part) > 0)
@@ -673,9 +676,11 @@ fn module_page(view: &View) -> Menu {
     ] {
         menu.add(format!("{} {label}", mark(mode)), Choice::Tweak(Command::SetProcessor(mode)));
     }
-    let printing = view.base.printing.as_ref().map_or(String::new(), |printing| {
-        format!(" Сейчас: {}, ещё {}", node(printing.node), duration(printing.left))
-    });
+    let printing = match (&view.base.printing, view.base.casting) {
+        (Some(printing), _) => format!(" Сейчас: {}, ещё {}", node(printing.node), duration(printing.left)),
+        (None, Some(left)) => format!(" Сейчас: болванки, ещё {}", duration(left)),
+        (None, None) => String::new(),
+    };
     menu.open(format!("Напечатать запчасть…{printing}"), Page::Print);
     menu.open("Починить модуль…", Page::Repair(module.id));
     menu.open("Лететь…", Page::Fly(module.id));
@@ -715,6 +720,90 @@ fn sos_page(view: &View) -> Menu {
     menu
 }
 
+/// Дежурный приказ и подпись к нему.
+const GUARDS: [(Guard, &str); 3] = [
+    (Guard::Fire, "Без меня: стрелять"),
+    (Guard::Yield, "Без меня: отдать груз и не спорить"),
+    (Guard::Watch, "Без меня: только доложить"),
+];
+
+/// Первый боевой пункт меню защиты: с него и начинается бой.
+pub const FIRST_BATTLE_ITEM: usize = GUARDS.len() + 1;
+
+fn defence_page(view: &View) -> Menu {
+    let mut menu = Menu::new("Защита");
+    match &view.raid {
+        None => menu.say("Чисто. Дежурный приказ система выполнит сама, если кто-нибудь прилетит."),
+        Some(raid) => {
+            menu.say(whereabouts(view, raid));
+            menu.say(if raid.confirmed {
+                "Цель подтверждена, система целится всерьёз."
+            } else {
+                "Система считает, что это камень, и целится хуже. Подтвердите цель."
+            });
+        }
+    }
+    menu.say("");
+    let charge = view.module().report.battery;
+    menu.say(format!("{:<15}{:>8}", "Болванки", view.base.slugs));
+    menu.say(format!("{:<15}{:>8}  залпов хватит батарее", "Лазер", charge / LASER_ENERGY));
+    let helpers = view.harvesters().filter(|ship| ship.home).count();
+    menu.say(format!("{:<15}{helpers:>8}  стреляют вместе с модулем", "Комбайны дома"));
+    for (guard, label) in GUARDS {
+        let mark = if view.base.guard == guard { "●" } else { "○" };
+        menu.add(format!("{mark} {label}"), Choice::Tweak(Command::Guard(guard)));
+    }
+    let cast = match view.base.casting {
+        Some(left) => format!("Болванки отливаются, ещё {}", duration(left)),
+        None => format!("Отлить {CAST_SLUGS} болванок: {} железа и сутки", mass(CAST_IRON)),
+    };
+    menu.add(cast, Choice::Tweak(Command::CastSlugs));
+    if let Some(raid) = &view.raid {
+        battle(&mut menu, view, raid);
+    }
+    menu
+}
+
+fn whereabouts(view: &View, raid: &RaidView) -> String {
+    let away = distance(raid.distance);
+    let left = duration(raid.arrive - view.time);
+    match raid.phase {
+        RaidPhase::Coasting => format!("Корабль без позывных, до него {away}. Будет через {left}."),
+        RaidPhase::Braking => format!("Пираты тормозят, до них {away}. Будут через {left}."),
+        RaidPhase::Boarding { until } => {
+            format!("Пираты режут люк. Осталось {}.", seconds(until - view.time))
+        }
+        RaidPhase::Leaving { with_loot: true } => format!("Пираты улетают с вашим грузом, до них {away}."),
+        RaidPhase::Leaving { with_loot: false } => format!("Пираты улетают, до них {away}."),
+    }
+}
+
+/// Приказы боя. Стоят после дежурных и не пропадают по одному: иначе посреди боя под рукой окажется не та строка.
+fn battle(menu: &mut Menu, view: &View, raid: &RaidView) {
+    let state = |ready: i64, chance: Option<i64>, range: i64| match (chance, raid.phase) {
+        (None, RaidPhase::Leaving { .. }) => "уже не достать".into(),
+        (None, RaidPhase::Boarding { .. }) => "в упор не наводится".into(),
+        (None, _) => format!("достанет с {}", distance(range)),
+        (Some(_), _) if ready > view.time => format!("готовится, ещё {}", seconds(ready - view.time)),
+        (Some(chance), _) => format!("попадёт с вероятностью {chance}%"),
+    };
+    let confirm = if raid.confirmed {
+        "Цель подтверждена"
+    } else {
+        "Подтвердить цель: это не камень"
+    };
+    menu.add(confirm, Choice::Tweak(Command::Defend(Defence::Confirm)));
+    for (label, what, state) in [
+        ("Залп лазером", Defence::Laser, state(raid.laser_ready, raid.laser_chance, LASER_RANGE)),
+        ("Выстрел болванкой", Defence::Slug, state(raid.gun_ready, raid.slug_chance, SLUG_RANGE)),
+    ] {
+        menu.add(format!("{label:<18} {state}"), Choice::Tweak(Command::Defend(what)));
+    }
+    if !matches!(raid.phase, RaidPhase::Leaving { .. }) {
+        menu.add("Отдать груз, и пусть улетают", Choice::Do(Command::Defend(Defence::Yield)));
+    }
+}
+
 fn ceres_page(view: &View) -> Menu {
     let mut menu = Menu::new("Церера");
     if view.debt > 0 {
@@ -733,7 +822,7 @@ fn ceres_page(view: &View) -> Menu {
     if !view.radio {
         menu.say("Связи с Церерой нет.");
     }
-    for what in [Good::Oxygen, Good::Methane] {
+    for what in [Good::Oxygen, Good::Methane, Good::Iron] {
         let cents = price(what).buy.unwrap_or(0);
         menu.open(format!("Купить {}, {} за тонну…", good(what), money(cents * 10)), Page::BuyGood(what));
     }
@@ -883,7 +972,7 @@ pub fn look(view: &View, look: Look) -> String {
 }
 
 /// Справка по темам. Каждая помещается на самый маленький экран.
-pub const HELP: [(&str, &[&str]); 4] = [
+pub const HELP: [(&str, &[&str]); 5] = [
     (
         "Как здесь жить",
         &[
@@ -919,6 +1008,17 @@ pub const HELP: [(&str, &[&str]); 4] = [
         &[
             "R открывает и закрывает радар, + и - меняют дальность.",
             "Видит он недалеко, зато то, что есть на самом деле: и незнакомый камень, и комбайн, который замолчал, но летит домой.",
+        ],
+    ),
+    (
+        "Пираты",
+        &[
+            "Прилетают на богатый склад и громкие продажи. Факел виден за час до них, на ×3600 это секунда.",
+            "B – защита. Дежурный приказ система выполнит сама, но целится она хуже: подтвердите, что это не камень.",
+            "Лазер бьёт со 100 км и сажает батарею, болванка верна с 20 км. Болванки отливают из железа.",
+            "Груз можно отдать. Это безопасно, но слух разойдётся. Если пираты войдут, можно погибнуть.",
+            "Комбайн вдали от дома могут ограбить, а не последний – и угнать.",
+            "Обзор неба иногда замечает их за несколько суток. Держите заряд, болванки и запасные панели.",
         ],
     ),
 ];
@@ -1025,7 +1125,7 @@ mod tests {
     fn module_page_counts_ready_fuel() {
         let mut game = Game::new(812);
         assert_eq!(module_row(&game, "Готово горючего"), "Готово горючего 40 т");
-        assert_eq!(module_row(&game, "Ещё из сырья"), "Ещё из сырья нет мало воды");
+        assert_eq!(module_row(&game, "Ещё из сырья"), "Ещё из сырья мало воды");
         let (ship, rock) = (game.view().ships[1].id, game.view().rocks[0].chart.rock);
         for good in [Good::Water, Good::Hydrocarbons] {
             let order = Order::Mine { rock, good, amount: Mass::tons(5), deliver: Depot::Home };
@@ -1035,6 +1135,42 @@ mod tests {
         }
         let more = module_row(&game, "Ещё из сырья");
         assert!(more.starts_with("Ещё из сырья 5,5 т за 4 сут"), "{more}");
+    }
+
+    #[test]
+    fn defence_lines_stay_in_place_when_the_raid_begins_and_ends() {
+        let mut game = Game::new(812);
+        let labels = |game: &Game| -> Vec<String> {
+            let menu = build(&Page::Defence, game, &Settings::default());
+            menu.items.into_iter().map(|item| item.label).collect()
+        };
+        let calm = labels(&game);
+        assert_eq!(calm.len(), FIRST_BATTLE_ITEM);
+        game.world.rehearse_raid(ME, 2 * world::HOUR);
+        assert_eq!(labels(&game), calm, "пока радар не видит, меню молчит");
+        game.speed = 3;
+        game.advance(Duration::from_secs(9));
+        let battle = labels(&game);
+        assert_eq!(battle[..calm.len()], calm);
+        assert!(battle[FIRST_BATTLE_ITEM].starts_with("Подтвердить"), "{battle:?}");
+        game.execute(Command::Defend(Defence::Confirm)).unwrap();
+        assert_eq!(labels(&game).len(), battle.len());
+    }
+
+    #[test]
+    fn module_rows_fit_beside_the_picture() {
+        // Воду накопали, а углеводородов нет: самая длинная строка.
+        let mut game = Game::new(812);
+        let (ship, rock) = (game.view().ships[1].id, game.view().rocks[0].chart.rock);
+        let order = Order::Mine { rock, good: Good::Water, amount: Mass::tons(20), deliver: Depot::Home };
+        game.execute(Command::Order { ship, order, repeat: false }).unwrap();
+        game.execute(Command::SetProcessor(Processor::Fuel)).unwrap();
+        game.speed = 4;
+        game.advance(Duration::from_secs(7 * 24));
+        assert_eq!(module_row(&game, "Ещё из сырья"), "Ещё из сырья мало углеводородов");
+        for line in text(&Page::Module, &game).lines() {
+            assert!(line.chars().count() <= 41, "{line}");
+        }
     }
 
     #[test]

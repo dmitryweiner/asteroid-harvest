@@ -3,6 +3,7 @@
 mod help;
 mod knowledge;
 mod living;
+mod piracy;
 mod trade;
 mod trips;
 mod trouble;
@@ -16,6 +17,8 @@ pub const YOLO: usize = 1;
 /// Мир с одним старателем и двумя кораблями: модуль и YOLO812. Каталог точный, чтобы не отвлекаться на поиски.
 pub fn world() -> World {
     let mut world = World::new(812);
+    // Пираты – только в своих сценариях.
+    world.prospectors[0].danger.quiet_until = Some(i64::MAX);
     for chart in &mut world.prospectors[0].charts {
         let rock = world.rocks.iter().find(|rock| rock.id == chart.rock).unwrap();
         (chart.place, chart.drift, chart.drift_error) = (rock.position(chart.seen), rock.drift_mm_s(), 0);

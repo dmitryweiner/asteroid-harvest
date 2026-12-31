@@ -99,7 +99,7 @@ impl Game {
             self.journal.news(&view, event.time, &event.news);
             self.fresh.0.push(Heard::News(event.news.clone()));
         }
-        events.iter().any(|event| event.owner == ME && event.news == News::Suffocated)
+        events.iter().any(|event| event.owner == ME && matches!(event.news, News::Suffocated | News::Killed))
     }
 
     pub fn execute(&mut self, command: Command) -> Result<(), Refusal> {

@@ -2,7 +2,7 @@
 
 use crate::goods::{Good, Node};
 use crate::rocks::RockKind;
-use crate::units::{DAY, HOUR, Mass, Time};
+use crate::units::{DAY, HOUR, MINUTE, Mass, Time};
 
 // --- Место действия ---
 
@@ -93,7 +93,8 @@ pub const fn price(good: Good) -> Price {
         Good::Nickel => Price { sell: 1000, buy: None },
         Good::Methane => Price { sell: 500, buy: Some(700) },
         Good::Hydrocarbons => Price { sell: 350, buy: None },
-        Good::Iron => Price { sell: 250, buy: None },
+        // Железо продают, чтобы было из чего отлить болванки, если своего рядом нет.
+        Good::Iron => Price { sell: 250, buy: Some(400) },
         Good::Oxygen => Price { sell: 10, buy: Some(30) },
         Good::Water => Price { sell: 5, buy: None },
     }
@@ -187,3 +188,84 @@ pub const DEBT_SHARE: i64 = 2;
 
 /// Противометеоритный радар видит недалеко, м.
 pub const RADAR_RANGE: i64 = 20_000_000;
+
+// --- Пираты ---
+
+/// Новичка не трогают столько времени.
+pub const RAID_QUIET: Time = 60 * DAY;
+/// За столько до первой опасности Церера предупреждает. Столько же покоя достаётся партии, начатой до пиратов.
+pub const RAID_NOTICE: Time = 30 * DAY;
+/// Нападения в среднем раз в столько суток, если старатель не беден и не богат.
+pub const RAID_EVERY: i64 = 100;
+/// Груз и известность обычного старателя, кр.
+pub const USUAL_WEALTH: i64 = 100_000;
+/// Известность убывает за сутки на одну такую часть.
+pub const FAME_DAYS: i64 = 60;
+/// Насколько известнее становится тот, кто откупился, кр.
+pub const YIELD_FAME: i64 = 100_000;
+/// На комбайн, который работает вдали, нападают в одном случае из стольких.
+pub const AMBUSH_ONE_IN: i64 = 3;
+/// Сколько пираты летят к модулю (от и до).
+pub const RAID_FLIGHT: (Time, Time) = (3 * DAY, 6 * DAY);
+/// Чёрная краска и форма корпуса гасят отражение на 40 дБ, это вдесятеро укорачивает дальность радара, м.
+pub const RADAR_RANGE_BLACK: i64 = RADAR_RANGE / 10;
+/// На таком расстоянии обзор неба замечает холодный корпус, м.
+pub const COLD_ROCK_RANGE: i64 = 300_000_000;
+/// Решимость (от и до): сколько пираты вытерпят.
+pub const PIRATE_GRIT: (i64, i64) = (5, 14);
+pub const PIRATE_HOLD: Mass = Mass::tons(20);
+
+/// Залп лазера: 1 МВт целую минуту при КПД 40%, Дж.
+pub const LASER_ENERGY: i64 = 40 * KWH;
+/// Дальше луч слишком широк, м.
+pub const LASER_RANGE: i64 = 100_000;
+/// Лазер остывает: больше половины энергии остаётся в нём самом.
+pub const LASER_COOLING: Time = 3 * MINUTE;
+/// Попадание по подтверждённой цели, %.
+pub const LASER_HIT: i64 = 50;
+pub const LASER_FRIGHT: i64 = 1;
+/// Меткость по неподтверждённой цели, % от обычной.
+pub const UNCONFIRMED: i64 = 65;
+
+/// Болванка: 2 кг железа на 3 км/с – 9 МДж, при КПД 50% – 5 кВт·ч.
+pub const SLUG_SPEED: i64 = 3000;
+pub const SLUG_ENERGY: i64 = 5 * KWH;
+pub const SLUG_RANGE: i64 = 50_000;
+/// С какого расстояния стреляет дежурная система: по подтверждённой цели и сама по себе, м.
+pub const SLUG_RANGE_SURE: i64 = 20_000;
+pub const SLUG_RANGE_ALONE: i64 = 25_000;
+pub const GUN_RELOAD: Time = MINUTE;
+/// Попадание по подтверждённой цели, которая не может уклониться, %.
+pub const SLUG_HIT: i64 = 90;
+pub const SLUG_FRIGHT: i64 = 2;
+/// Половина корабля, мм. Ушёл дальше – болванка пролетит мимо.
+pub const SHIP_HALF_SIZE_MM: i64 = 5_000;
+/// Выстрел в упор задевает свой узел, %.
+pub const OWN_NODE_RISK: i64 = 25;
+
+pub const FIRST_SLUGS: i64 = 12;
+pub const CAST_SLUGS: i64 = 6;
+pub const CAST_IRON: Mass = Mass::kg(12);
+pub const CAST_TIME: Time = DAY;
+
+/// Ответный огонь: как часто, с каким успехом (%) и сколько узлов ломают самое большее.
+pub const THEIR_RELOAD: Time = 3 * MINUTE;
+pub const THEIR_HIT: i64 = 15;
+pub const THEIR_LIMIT: i64 = 2;
+/// Ответ на выстрел вслед, %.
+pub const THEIR_ANSWER: i64 = 40;
+
+/// Столько пираты режут люк.
+pub const BOARDING_TIME: Time = 10 * MINUTE;
+/// Вероятность погибнуть, если пираты вошли ненапуганными, %.
+pub const BOARDING_DEATH: i64 = 30;
+/// Подбитый вдогонку корабль сдаётся, %.
+pub const CAPTURE_LUCK: i64 = 3;
+pub const PIRATE_SHIP_PRICE: i64 = 75_000;
+
+/// Комбайн отстреливается сам: сколько заряда на это нужно, Дж, и вероятность отбиться с ним и без него, %.
+pub const AMBUSH_ENERGY: i64 = 3 * LASER_ENERGY;
+pub const REPEL_ARMED: i64 = 50;
+pub const REPEL_EMPTY: i64 = 20;
+/// Не отбился, а у старателя есть ещё комбайн: угоняют, %.
+pub const STEAL_LUCK: i64 = 50;

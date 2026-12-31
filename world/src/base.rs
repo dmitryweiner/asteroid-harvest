@@ -7,6 +7,7 @@ use crate::charts::Watch;
 use crate::command::Refusal;
 use crate::goods::{Good, Node, Stock};
 use crate::news::News;
+use crate::pirates::Guard;
 use crate::units::{Mass, Time};
 use crate::world::{ProspectorId, World};
 
@@ -38,6 +39,19 @@ pub struct Base {
     pub starved: bool,
     /// О каком остатке кислорода уже предупредили, сутки.
     pub(crate) oxygen_alarm: i64,
+    /// Что противометеоритная система делает сама.
+    #[serde(default)]
+    pub guard: Guard,
+    /// Болванки для рельсотрона.
+    #[serde(default = "first_slugs")]
+    pub slugs: i64,
+    /// Сколько ещё отливать болванки, если принтер занят ими.
+    #[serde(default)]
+    pub casting: Option<Time>,
+}
+
+fn first_slugs() -> i64 {
+    FIRST_SLUGS
 }
 
 impl Default for Base {
@@ -48,6 +62,9 @@ impl Default for Base {
             telescope: None,
             starved: false,
             oxygen_alarm: i64::MAX,
+            guard: Guard::default(),
+            slugs: FIRST_SLUGS,
+            casting: None,
         }
     }
 }
@@ -134,7 +151,7 @@ impl World {
         let home = self.module_index(owner);
         let ship = &mut self.ships[home];
         let base = ship.base.as_mut().expect("у модуля есть хозяйство");
-        if base.printing.is_some() {
+        if base.printing.is_some() || base.casting.is_some() {
             return Err(Refusal::Busy);
         }
         if PRINT_COST.iter().any(|(good, mass)| ship.hold[*good] < *mass) {
