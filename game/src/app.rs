@@ -30,6 +30,8 @@ pub struct App {
     pub sky: SkyEye,
     /// Радар открывается поверх всех окон.
     pub radar: RadarEye,
+    /// Какой корабль выбран в раскрытом окне «Корабли».
+    pub ship: usize,
     /// Настоящее время без пауз: по нему движутся рисунки.
     pub clock: Duration,
     pub settings: Settings,
@@ -57,6 +59,7 @@ impl App {
             eye: MapEye::default(),
             sky: SkyEye::default(),
             radar: RadarEye::default(),
+            ship: 0,
             clock: Duration::ZERO,
             settings: Settings::default(),
             toast: None,
@@ -122,7 +125,13 @@ impl App {
                 self.game.paused = false;
             }
             _ if !self.menus.is_empty() => self.press_in_menu(key),
-            KeyCode::Char('s') => self.open(Page::Ships),
+            KeyCode::Char('s') => {
+                self.open(Page::Ships);
+                // Корабль, который на экране, открывается сразу.
+                if self.watching_ships() {
+                    self.open(Page::Ship(self.game.view().ships[self.ship].id));
+                }
+            }
             KeyCode::Char('m') => self.open(Page::Module),
             KeyCode::Char('c') => self.open(Page::Ceres),
             KeyCode::Char('t') => {
@@ -145,6 +154,12 @@ impl App {
                 KeyCode::Esc | KeyCode::Enter | KeyCode::Tab => self.radar.open = false,
                 _ => {}
             },
+            KeyCode::Up | KeyCode::Down if self.watching_ships() => {
+                // Кораблей всегда хотя бы один: модуль.
+                let count = self.game.view().ships.len();
+                let step = if key == KeyCode::Down { 1 } else { count - 1 };
+                self.ship = (self.ship + step) % count;
+            }
             KeyCode::Tab => self.window = self.window.next(),
             KeyCode::BackTab => self.window = self.window.previous(),
             KeyCode::Enter => self.expanded = !self.expanded,
@@ -158,6 +173,10 @@ impl App {
             _ => {}
         }
         Wish::Continue
+    }
+
+    fn watching_ships(&self) -> bool {
+        self.window == Window::Ships && self.expanded && !self.radar.open
     }
 
     /// Возвращает `false`, если клавиша не для телескопа.
@@ -516,6 +535,21 @@ mod tests {
         assert!(app.expanded, "в раскрытом виде Tab листает окна");
         type_keys(&mut app, "<");
         assert!(!app.expanded);
+    }
+
+    #[test]
+    fn arrows_choose_the_ship_in_the_expanded_window() {
+        let mut app = app();
+        app.window = Window::Ships;
+        type_keys(&mut app, "v");
+        assert_eq!(app.ship, 0, "в свёрнутом окне выбирать нечего");
+        type_keys(&mut app, ">v");
+        assert_eq!(app.ship, 1);
+        type_keys(&mut app, "s");
+        let harvester = app.game.view().ships[1].id;
+        assert_eq!(app.menus.last().unwrap().0, Page::Ship(harvester));
+        type_keys(&mut app, "<<vv");
+        assert_eq!(app.ship, 1, "список замкнут");
     }
 
     #[test]

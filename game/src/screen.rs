@@ -14,6 +14,7 @@ use crate::format::*;
 use crate::game::SPEEDS;
 use crate::journal::{Entry, Tone};
 use crate::menu;
+use crate::portrait::{self, Size};
 use crate::radar;
 use crate::sky;
 use crate::windows::Window;
@@ -86,7 +87,7 @@ fn draw_window(frame: &mut Frame, area: Rect, app: &App, view: &View, window: Wi
     match window {
         Window::Journal => draw_journal(frame, inner, app),
         Window::Map => draw_map(frame, inner, app, view),
-        Window::Ships if app.expanded => draw_fleet(frame, inner, view),
+        Window::Ships if app.expanded => draw_fleet(frame, inner, app, view),
         Window::Ships => draw_ships(frame, inner, view),
         Window::Telescope => draw_telescope(frame, inner, app, view),
     }
@@ -270,15 +271,23 @@ fn draw_ships(frame: &mut Frame, inner: Rect, view: &View) {
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
-/// Раскрытое окно: по три строки на корабль.
-fn draw_fleet(frame: &mut Frame, inner: Rect, view: &View) {
+/// Раскрытое окно: слева все корабли, по три строки на каждый, справа выбранный.
+fn draw_fleet(frame: &mut Frame, inner: Rect, app: &App, view: &View) {
+    let (width, height) = Size::Big.cells();
+    let [list, side] =
+        Layout::horizontal([Constraint::Fill(1), Constraint::Length(width)]).spacing(1).areas(inner);
     let mut lines = Vec::new();
-    for one in &view.ships {
-        let state = menu::doing(view, one);
-        lines.push(Line::from(vec![format!("{:<8}", ship(one)).fg(Color::Cyan), state.fg(ship_color(one))]));
+    let mut chosen = 0;
+    for (index, one) in view.ships.iter().enumerate() {
+        let mark = if index == app.ship { "►" } else { " " };
+        let mut rows = vec![Line::from(vec![
+            mark.fg(Color::White),
+            format!("{:<8}", ship(one)).fg(Color::Cyan),
+            menu::doing(view, one).fg(ship_color(one)),
+        ])];
         let mut details = format!("заряд {}%", menu::charge_percent(one));
         if one.kind == ShipKind::Harvester {
-            details += &format!(", горючего {}, в трюме {}", mass(one.report.propellant), menu::cargo(one));
+            details += &format!(", в трюме {}", menu::cargo(one));
         }
         for part in &one.report.broken {
             details += &format!(", сломан узел: {}", node(*part));
@@ -286,10 +295,24 @@ fn draw_fleet(frame: &mut Frame, inner: Rect, view: &View) {
         let order =
             menu::task(one).map_or("приказов нет".into(), |task| format!("приказ: {task}"));
         for text in [details, order] {
-            lines.push(Line::from(format!("        {text}").fg(Color::Gray)));
+            for row in wrap(&text, list.width as usize - 2, 0) {
+                rows.push(Line::from(format!("  {row}").fg(Color::Gray)));
+            }
+        }
+        lines.append(&mut rows);
+        if index == app.ship {
+            chosen = lines.len();
         }
     }
-    frame.render_widget(Paragraph::new(lines), inner);
+    // Выбранный корабль виден целиком, даже если весь список не помещается.
+    let skip = chosen.saturating_sub(list.height as usize) as u16;
+    frame.render_widget(Paragraph::new(lines).scroll((skip, 0)), list);
+
+    let Some(one) = view.ships.get(app.ship) else { return };
+    let [picture, text] = Layout::vertical([Constraint::Length(height + 1), Constraint::Fill(1)]).areas(side);
+    portrait::draw(frame.buffer_mut(), picture, Size::Big, view, one, app.clock);
+    let lines = [portrait::caption(view, one), portrait::load(one)].map(Line::from).to_vec();
+    frame.render_widget(Paragraph::new(lines).fg(Color::Gray).centered(), text);
 }
 
 // --- Телескоп ---
@@ -421,7 +444,10 @@ fn draw_hints(frame: &mut Frame, area: Rect, app: &App) {
                 "S корабли M модуль C Церера T телескоп R радар O настройки 1-5 время Tab ? Q".into()
             }
             Window::Map => format!("←↑↓→ двигать  +/- масштаб  0 к модулю  Enter {fold}  Tab окно  ? помощь"),
-            Window::Ships => format!("S приказы кораблям  Enter {fold}  Tab окно  1-5 время  ? помощь  Q"),
+            Window::Ships if app.expanded => {
+                "↑↓ выбрать корабль  S приказы ему  Enter свернуть  Tab окно  ? помощь  Q".into()
+            }
+            Window::Ships => "S приказы кораблям  Enter раскрыть  Tab окно  1-5 время  ? помощь  Q".into(),
             Window::Telescope => {
                 format!("←↑↓→ повернуть  +/- увеличение  0 к цели  T навести  Enter {fold}  Tab")
             }
@@ -432,14 +458,29 @@ fn draw_hints(frame: &mut Frame, area: Rect, app: &App) {
 
 // --- Меню ---
 
+/// Столько пунктов меню должно быть видно сразу, чтобы рядом с ними поместился ещё и рисунок.
+const MENU_ROWS: usize = 8;
+
 fn draw_menu(frame: &mut Frame, area: Rect, app: &App) {
     let Some((page, selected)) = app.menus.last() else { return };
     let menu = menu::build(page, &app.game, &app.settings);
     let width = 76.min(area.width);
     let inner_width = width as usize - 4;
-    let text: Vec<String> = menu.text.iter().flat_map(|line| wrap(line, inner_width, 0)).collect();
-    let gap = usize::from(!text.is_empty() && !menu.items.is_empty());
+    let wrapped = |width| -> Vec<String> { menu.text.iter().flat_map(|line| wrap(line, width, 0)).collect() };
     let most = area.height as usize - 2;
+    let view = &app.game.view();
+    let (picture_width, picture_height) = Size::Small.cells();
+    let mut text = wrapped(inner_width);
+    let mut picture = None;
+    if let Some(one) = menu.ship.and_then(|id| view.ship(id)) {
+        // Рисунок стоит справа от пояснений. Не помещается вместе с пунктами – обойдёмся без него.
+        let mut narrow = wrapped(inner_width - picture_width as usize - 1);
+        narrow.resize(narrow.len().max(picture_height as usize), String::new());
+        if narrow.len() + 1 + menu.items.len().min(MENU_ROWS) <= most {
+            (text, picture) = (narrow, Some(one));
+        }
+    }
+    let gap = usize::from(!text.is_empty() && !menu.items.is_empty());
     let rows = menu.items.len().min(most.saturating_sub(text.len() + gap));
     let height = (text.len() + gap + rows + 2).min(area.height as usize) as u16;
     let popup =
@@ -464,6 +505,10 @@ fn draw_menu(frame: &mut Frame, area: Rect, app: &App) {
     }
     Clear.render(popup, frame.buffer_mut());
     frame.render_widget(Paragraph::new(lines).block(block), popup);
+    if let Some(one) = picture {
+        let place = Rect::new(popup.right() - picture_width - 2, popup.y + 1, picture_width, picture_height);
+        portrait::draw(frame.buffer_mut(), place, Size::Small, view, one, app.clock);
+    }
 }
 
 // --- Конец ---
@@ -740,6 +785,29 @@ mod tests {
             }
         }
         panic!("ни у кого не сломался передатчик");
+    }
+
+    #[test]
+    fn ship_is_drawn_in_its_menu_and_in_the_expanded_window() {
+        let mut app = app();
+        for keys in [vec!['s'], vec!['m']] {
+            keys.into_iter().for_each(|key| {
+                app.press(KeyCode::Char(key));
+            });
+            if app.menus.len() == 1 && app.menus[0].0 == menu::Page::Ships {
+                app.press(KeyCode::Enter);
+            }
+            let text = rendered(&app, 80, 24);
+            assert!(text.contains("▒▒▒▒▒▒▒▒▒") && text.contains("Лететь"), "{text}");
+            app.menus.clear();
+        }
+        app.window = Window::Ships;
+        app.expanded = true;
+        app.press(KeyCode::Down);
+        let text = rendered(&app, 80, 24);
+        for part in ["►YOLO812", "══YOLO812══", "якорями", "баки 0 кг из 50 т"] {
+            assert!(text.contains(part), "нет «{part}»:\n{text}");
+        }
     }
 
     #[test]

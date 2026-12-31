@@ -5,6 +5,7 @@ mod format;
 mod game;
 mod journal;
 mod menu;
+mod portrait;
 mod radar;
 mod save;
 mod screen;

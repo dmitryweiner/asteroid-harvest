@@ -71,11 +71,13 @@ pub struct Menu {
     /// Пояснения над пунктами.
     pub text: Vec<String>,
     pub items: Vec<Item>,
+    /// Корабль, вид которого нарисован рядом с пояснениями.
+    pub ship: Option<ShipId>,
 }
 
 impl Menu {
     fn new(title: impl Into<String>) -> Menu {
-        Menu { title: title.into(), text: Vec::new(), items: Vec::new() }
+        Menu { title: title.into(), text: Vec::new(), items: Vec::new(), ship: None }
     }
 
     fn say(&mut self, line: impl Into<String>) {
@@ -390,7 +392,7 @@ fn describe(order: &Order) -> String {
 }
 
 fn ship_page(view: &View, one: &ShipView) -> Menu {
-    let mut menu = Menu::new(ship(one));
+    let mut menu = Menu { ship: Some(one.id), ..Menu::new(ship(one)) };
     let report = &one.report;
     if !one.in_touch {
         let ago = duration(view.time - report.time);
@@ -632,8 +634,8 @@ fn capitalize(text: &str) -> String {
 }
 
 fn module_page(view: &View) -> Menu {
-    let mut menu = Menu::new("Модуль");
     let module = view.module();
+    let mut menu = Menu { ship: Some(module.id), ..Menu::new("Модуль") };
     let store: Vec<String> = module.report.hold.iter().map(|(good, mass)| amount(good, mass)).collect();
     menu.say(format!("Склад: {}.", store.join(", ")));
     let hold = &module.report.hold;
