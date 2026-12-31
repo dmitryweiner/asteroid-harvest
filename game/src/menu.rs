@@ -651,13 +651,13 @@ fn module_page(view: &View) -> Menu {
     menu.say("");
     menu.say(row("Готово горючего", propellant_in(hold)));
     let raw = fuel_from_raw(hold);
-    let why = if raw >= Mass::kg(1) {
-        format!("за {}", duration(raw.times(fuel_per_day().per_second_of_day())))
+    menu.say(if raw >= Mass::kg(1) {
+        let time = duration(raw.times(fuel_per_day().per_second_of_day()));
+        format!("{}  за {time}", row("Ещё из сырья", raw))
     } else {
         let missing = if hold[Good::Water] < Mass::kg(1) { Good::Water } else { Good::Hydrocarbons };
-        format!("мало {}", genitive(missing))
-    };
-    menu.say(format!("{}  {why}", row("Ещё из сырья", raw)));
+        format!("Ещё из сырья     мало {}", genitive(missing))
+    });
     let parts: Vec<String> = Node::ALL
         .into_iter()
         .filter(|part| module.report.parts.count(*part) > 0)
@@ -1125,7 +1125,7 @@ mod tests {
     fn module_page_counts_ready_fuel() {
         let mut game = Game::new(812);
         assert_eq!(module_row(&game, "Готово горючего"), "Готово горючего 40 т");
-        assert_eq!(module_row(&game, "Ещё из сырья"), "Ещё из сырья нет мало воды");
+        assert_eq!(module_row(&game, "Ещё из сырья"), "Ещё из сырья мало воды");
         let (ship, rock) = (game.view().ships[1].id, game.view().rocks[0].chart.rock);
         for good in [Good::Water, Good::Hydrocarbons] {
             let order = Order::Mine { rock, good, amount: Mass::tons(5), deliver: Depot::Home };
@@ -1155,6 +1155,22 @@ mod tests {
         assert!(battle[FIRST_BATTLE_ITEM].starts_with("Подтвердить"), "{battle:?}");
         game.execute(Command::Defend(Defence::Confirm)).unwrap();
         assert_eq!(labels(&game).len(), battle.len());
+    }
+
+    #[test]
+    fn module_rows_fit_beside_the_picture() {
+        // Воду накопали, а углеводородов нет: самая длинная строка.
+        let mut game = Game::new(812);
+        let (ship, rock) = (game.view().ships[1].id, game.view().rocks[0].chart.rock);
+        let order = Order::Mine { rock, good: Good::Water, amount: Mass::tons(20), deliver: Depot::Home };
+        game.execute(Command::Order { ship, order, repeat: false }).unwrap();
+        game.execute(Command::SetProcessor(Processor::Fuel)).unwrap();
+        game.speed = 4;
+        game.advance(Duration::from_secs(7 * 24));
+        assert_eq!(module_row(&game, "Ещё из сырья"), "Ещё из сырья мало углеводородов");
+        for line in text(&Page::Module, &game).lines() {
+            assert!(line.chars().count() <= 41, "{line}");
+        }
     }
 
     #[test]

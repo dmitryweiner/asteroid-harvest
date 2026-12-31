@@ -587,6 +587,7 @@ mod tests {
     /// Печатает экран после этих клавиш, для разработки: `>` – Enter, `<` – Esc, `|` – Tab, `^v` – стрелки,
     /// `~` – секунда настоящего времени, `#` – нападение через два часа, `!` – изучить следующий камень и открыть его снимок.
     /// `KEYS='r+~' SIZE=80x24 SEED=812 cargo test -p asteroid-harvest print_screen -- --ignored --nocapture`
+    /// С `SAVE=файл` ещё и записывает партию, которая получилась.
     #[test]
     #[ignore = "ничего не проверяет, только печатает экран"]
     fn print_screen() {
@@ -624,6 +625,10 @@ mod tests {
                 other => KeyCode::Char(other),
             };
             app.press(code);
+        }
+        // Партию можно записать и открыть в самой игре: так готовят снимки для документов.
+        if let Ok(path) = std::env::var("SAVE") {
+            crate::save::store(std::path::Path::new(&path), &app.game).unwrap();
         }
         let (width, height) = size.split_once('x').unwrap();
         println!("{}", rendered(&app, width.parse().unwrap(), height.parse().unwrap()));
