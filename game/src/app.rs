@@ -9,6 +9,7 @@ use crate::game::Game;
 use crate::journal::refusal;
 use crate::menu::{self, Choice, Page};
 use crate::radar::RadarEye;
+use crate::settings::Settings;
 use crate::sky::SkyEye;
 use crate::windows::{MapEye, Window};
 
@@ -31,6 +32,7 @@ pub struct App {
     pub radar: RadarEye,
     /// Настоящее время без пауз: по нему движется луч радара.
     pub clock: Duration,
+    pub settings: Settings,
     toast: Option<(String, Duration)>,
     /// Старатель погиб.
     pub over: bool,
@@ -56,6 +58,7 @@ impl App {
             sky: SkyEye::default(),
             radar: RadarEye::default(),
             clock: Duration::ZERO,
+            settings: Settings::default(),
             toast: None,
             over: false,
         }
@@ -91,6 +94,12 @@ impl App {
             self.clock += real;
         }
         self.over = !self.game.advance(real);
+        self.hear();
+    }
+
+    /// Разбирает, что случилось в мире.
+    fn hear(&mut self) {
+        self.game.take_heard();
     }
 
     pub fn press(&mut self, key: KeyCode) -> Wish {
@@ -125,6 +134,7 @@ impl App {
                     self.open(Page::LookAt(rock));
                 }
             }
+            KeyCode::Char('o') => self.open(Page::Settings),
             KeyCode::Char('?') | KeyCode::F(1) => self.open(Page::Help),
             KeyCode::Char('q') => return Wish::Quit,
             KeyCode::Char('r') => self.radar.open = !self.radar.open,
@@ -198,7 +208,7 @@ impl App {
     }
 
     fn scroll_by(&mut self, entries: usize) {
-        let last = self.game.journal.entries().len().saturating_sub(1);
+        let last = self.game.journal.visible(&self.settings).len().saturating_sub(1);
         self.scroll = (self.scroll + entries).min(last);
     }
 
@@ -208,7 +218,7 @@ impl App {
 
     fn press_in_menu(&mut self, key: KeyCode) {
         let Some((page, selected)) = self.menus.last().cloned() else { return };
-        let menu = menu::build(&page, &self.game);
+        let menu = menu::build(&page, &self.game, &self.settings);
         let last = menu.items.len().saturating_sub(1);
         let selected = selected.min(last);
         let target = match key {
@@ -257,6 +267,11 @@ impl App {
             Choice::Tweak(command) => {
                 self.command(command);
             }
+            Choice::Switch(what) => {
+                self.settings.switch(what);
+                // Записей на экране стало больше или меньше: прежнее место уже не то.
+                self.scroll = 0;
+            }
         }
     }
 
@@ -294,6 +309,7 @@ fn latin(letter: char) -> char {
         'е' => 't',
         'й' => 'q',
         'к' => 'r',
+        'щ' => 'o',
         // Клавиша «?» без Shift, в обеих раскладках.
         '/' | '.' => '?',
         other => other,
@@ -326,7 +342,7 @@ mod tests {
     /// Выбирает в открытом меню пункт, в котором есть этот текст.
     fn pick(app: &mut App, text: &str) {
         let (page, _) = app.menus.last().expect("меню открыто").clone();
-        let menu = menu::build(&page, &app.game);
+        let menu = menu::build(&page, &app.game, &app.settings);
         let index = menu.items.iter().position(|item| item.label.contains(text));
         let index = index.unwrap_or_else(|| {
             panic!("нет «{text}» среди {:?}", menu.items.iter().map(|item| &item.label).collect::<Vec<_>>())
@@ -390,7 +406,7 @@ mod tests {
             vec![Page::Ships, Page::Module, Page::Ceres, Page::Telescope, Page::Help, Page::SellGood];
         let mut seen = 0;
         while let Some(page) = queue.pop() {
-            let menu = menu::build(&page, &app.game);
+            let menu = menu::build(&page, &app.game, &app.settings);
             assert!(!menu.title.is_empty());
             seen += 1;
             // Все астероиды проверять незачем, хватит первых.
@@ -406,6 +422,17 @@ mod tests {
     }
 
     #[test]
+    fn chatter_is_switched_off_from_the_keyboard() {
+        let mut app = app();
+        type_keys(&mut app, "o");
+        pick(&mut app, "эфире");
+        assert!(!app.settings.ether && app.settings.ceres);
+        assert_eq!(app.menus.len(), 1, "настройки остаются открытыми");
+        pick(&mut app, "[ ]");
+        assert!(app.settings.ether);
+    }
+
+    #[test]
     fn keys_control_speed_and_pause() {
         let mut app = app();
         type_keys(&mut app, "4");
@@ -417,7 +444,9 @@ mod tests {
 
     #[test]
     fn russian_layout_works_the_same() {
-        for (russian, english) in ["ы", "ь", "с", "е", "Ы"].into_iter().zip(["s", "m", "c", "t", "s"]) {
+        for (russian, english) in
+            ["ы", "ь", "с", "е", "щ", "Ы"].into_iter().zip(["s", "m", "c", "t", "o", "s"])
+        {
             let (mut one, mut other) = (app(), app());
             type_keys(&mut one, russian);
             type_keys(&mut other, english);
@@ -511,7 +540,7 @@ mod tests {
     fn destination_point_is_far_outside() {
         let app = app();
         let ship = app.game.view().ships[1].id;
-        let menu = menu::build(&Page::Fly(ship), &app.game);
+        let menu = menu::build(&Page::Fly(ship), &app.game, &app.settings);
         let outside = menu.items.iter().any(|item| {
             matches!(&item.choice, Choice::Open(Page::Confirm(_, Order::Fly { to: Destination::Point(p) }, _))
                 if p.x > world::balance::REGION_RADIUS)

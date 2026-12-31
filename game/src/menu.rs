@@ -14,6 +14,7 @@ use world::{
 use crate::format::*;
 use crate::game::{Game, ME};
 use crate::journal::days;
+use crate::settings::{Settings, Switch, Volume};
 
 /// Какое меню открыто.
 #[derive(Clone, Debug, PartialEq)]
@@ -45,6 +46,7 @@ pub enum Page {
     LookAt(RockId),
     Help,
     HelpAbout(usize),
+    Settings,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -54,6 +56,8 @@ pub enum Choice {
     Do(Command),
     /// Выполнить и остаться.
     Tweak(Command),
+    /// Изменить настройку и остаться.
+    Switch(Switch),
     Close,
 }
 
@@ -90,7 +94,7 @@ impl Menu {
 /// Сколько груза предлагать, тонны.
 const LOADS: [i64; 5] = [1, 2, 5, 10, 20];
 
-pub fn build(page: &Page, game: &Game) -> Menu {
+pub fn build(page: &Page, game: &Game, settings: &Settings) -> Menu {
     let view = &game.view();
     match page {
         Page::Ships => ships(view),
@@ -280,6 +284,7 @@ pub fn build(page: &Page, game: &Game) -> Menu {
         }
         Page::Help => help(),
         Page::HelpAbout(topic) => help_about(*topic),
+        Page::Settings => settings_page(settings),
     }
 }
 
@@ -904,6 +909,27 @@ pub const HELP: [(&str, &[&str]); 4] = [
     ),
 ];
 
+fn settings_page(settings: &Settings) -> Menu {
+    let mut menu = Menu::new("Настройки");
+    menu.say(
+        "Скрытые записи не пропадают: включите обратно, и они на месте. Продажи и всё важное видно всегда.",
+    );
+    let mark = |on: bool| if on { "[x]" } else { "[ ]" };
+    let mut line =
+        |on, label: &str, switch| menu.add(format!("{} {label}", mark(on)), Choice::Switch(switch));
+    line(settings.ether, "Журнал: разговоры в эфире", Switch::Ether);
+    line(settings.ceres, "Журнал: объявления Цереры", Switch::Ceres);
+    for (volume, label) in [
+        (Volume::All, "Звук: все события"),
+        (Volume::Alarms, "Звук: только тревоги"),
+        (Volume::Silence, "Звук выключен"),
+    ] {
+        let mark = if settings.volume == volume { "(•)" } else { "( )" };
+        menu.add(format!("{mark} {label}"), Choice::Switch(Switch::Volume(volume)));
+    }
+    menu
+}
+
 fn help() -> Menu {
     let mut menu = Menu::new("Помощь");
     for (number, (title, _)) in HELP.iter().enumerate() {
@@ -928,7 +954,7 @@ mod tests {
     use std::time::Duration;
 
     fn text(page: &Page, game: &Game) -> String {
-        build(page, game).text.join("\n")
+        build(page, game, &Settings::default()).text.join("\n")
     }
 
     fn trip(game: &Game) -> Page {

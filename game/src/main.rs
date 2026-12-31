@@ -8,6 +8,7 @@ mod menu;
 mod radar;
 mod save;
 mod screen;
+mod settings;
 mod sky;
 mod windows;
 
@@ -20,6 +21,7 @@ use ratatui::crossterm::event::{self, Event, KeyEventKind};
 
 use app::{App, Wish};
 use game::Game;
+use settings::Settings;
 
 /// Кадр. Чаще незачем: спешить тут некуда.
 const FRAME: Duration = Duration::from_millis(50);
@@ -43,6 +45,7 @@ fn main() -> io::Result<()> {
         Some(game) => App::resumed(game),
         None => App::new(new_game()),
     };
+    app.settings = Settings::load(&Settings::path(&path));
     // `run` возвращает терминал в исходное состояние и при ошибке, и при панике.
     ratatui::run(|terminal| play(terminal, &mut app, &path))
 }
@@ -55,6 +58,7 @@ fn new_game() -> Game {
 fn play(terminal: &mut DefaultTerminal, app: &mut App, path: &Path) -> io::Result<()> {
     let mut last = Instant::now();
     let mut saved = Instant::now();
+    let mut settings = app.settings;
     loop {
         terminal.draw(|frame| screen::draw(frame, app))?;
         let deadline = last + FRAME;
@@ -67,8 +71,18 @@ fn play(terminal: &mut DefaultTerminal, app: &mut App, path: &Path) -> io::Resul
                     // Погибшего сохранять незачем, его файл уже стёрт.
                     Wish::Quit if app.over => return Ok(()),
                     Wish::Quit => return save::store(path, &app.game),
-                    Wish::NewGame => *app = App::new(new_game()),
+                    Wish::NewGame => {
+                        let settings = app.settings;
+                        *app = App::new(new_game());
+                        app.settings = settings;
+                    }
                 }
+            }
+        }
+        if app.settings != settings {
+            settings = app.settings;
+            if let Err(error) = settings.store(&Settings::path(path)) {
+                app.say(format!("Настройки не записались: {error}"));
             }
         }
         let now = Instant::now();

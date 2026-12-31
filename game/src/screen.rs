@@ -95,7 +95,7 @@ fn panel(title: impl Into<String>) -> Block<'static> {
 // --- Журнал ---
 
 fn draw_journal(frame: &mut Frame, inner: Rect, app: &App) {
-    let entries = app.game.journal.entries();
+    let entries = app.game.journal.visible(&app.settings);
     let height = inner.height as usize;
     let mut lines: Vec<Line> = Vec::new();
     for entry in entries[..entries.len() - app.scroll.min(entries.len())].iter().rev() {
@@ -387,7 +387,7 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &App, view: &View) {
 
 fn draw_menu(frame: &mut Frame, area: Rect, app: &App) {
     let Some((page, selected)) = app.menus.last() else { return };
-    let menu = menu::build(page, &app.game);
+    let menu = menu::build(page, &app.game, &app.settings);
     let width = 76.min(area.width);
     let inner_width = width as usize - 4;
     let text: Vec<String> = menu.text.iter().flat_map(|line| wrap(line, inner_width, 0)).collect();
