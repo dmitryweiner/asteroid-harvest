@@ -3,7 +3,7 @@
 mod bot;
 
 use bot::{Outcome, Sensible, lazy, play};
-use world::Good;
+use world::{Drive, Good};
 
 const DAYS: i64 = 180;
 const WORLDS: u64 = 8;
@@ -16,7 +16,7 @@ fn sensible_games() -> Vec<Vec<Outcome>> {
             .map(|seed| {
                 scope.spawn(move || {
                     let game = |goal| {
-                        let mut bot = Sensible { goal };
+                        let mut bot = Sensible { goal, drive: Drive::Methane };
                         play(seed, DAYS, |world, view| bot.act(world, view))
                     };
                     GOALS.map(game).into_iter().collect()

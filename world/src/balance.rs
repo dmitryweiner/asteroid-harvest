@@ -1,7 +1,9 @@
 //! Все числа баланса. Физика проверена расчётом (см. план и тесты), менять её – только с новым расчётом.
 
+use crate::flight::Drive;
 use crate::goods::{Good, Node};
 use crate::rocks::RockKind;
+use crate::ships::ShipKind;
 use crate::units::{DAY, HOUR, MINUTE, Mass, Time};
 
 // --- Место действия ---
@@ -46,8 +48,32 @@ pub const THRUST_MM_S2: i64 = 300;
 /// Горючее на перелёт в тысячных от массы, с которой корабль прилетит. Формула Циолковского: разгон и торможение
 /// дают 2 км/с, скорость истечения 3,7 км/с.
 pub const BURN_PER_MILLE: i64 = 717;
+/// Обычный дальний перелёт, от дома до Цереры, м.
+pub const USUAL_FLIGHT: i64 = 1_000_000_000;
 /// Метан в горючем – одна часть из пяти по массе, остальное кислород.
 pub const PROPELLANT_PARTS: i64 = 5;
+
+/// Двигатель, который выбрасывает воду.
+pub struct Thruster {
+    /// Тяга, мН.
+    pub force: i64,
+    /// Расход воды, мкг/с: тяга, делённая на скорость истечения.
+    pub flow: i64,
+    /// Крейсерская скорость, м/с. Ионный до неё не разгоняется никогда.
+    pub cruise: i64,
+}
+
+/// Тяга при мощности `P`, КПД 65% и скорости истечения 30 км/с – `2·0,65·P/30 000`. У комбайна 110 кВт,
+/// у модуля 220 кВт. У термоядерного в струе 30 МВт, скорость истечения 50 км/с. Такой КПД на воде
+/// и 10 кВт на килограмм реактора – это техника будущего. `None` – двигатель на метане.
+pub const fn thruster(drive: Drive, kind: ShipKind) -> Option<Thruster> {
+    match (drive, kind) {
+        (Drive::Methane, _) => None,
+        (Drive::Ion, ShipKind::Harvester) => Some(Thruster { force: 4_767, flow: 158_900, cruise: 5000 }),
+        (Drive::Ion, ShipKind::Module) => Some(Thruster { force: 9_533, flow: 317_800, cruise: 5000 }),
+        (Drive::Fusion, _) => Some(Thruster { force: 1_200_000, flow: 24_000_000, cruise: 5000 }),
+    }
+}
 
 // --- Корабли ---
 
@@ -55,11 +81,30 @@ pub const HARVESTER_DRY: Mass = Mass::tons(8);
 pub const HARVESTER_HOLD: Mass = Mass::tons(20);
 pub const HARVESTER_TANK: Mass = Mass::tons(50);
 pub const MODULE_DRY: Mass = Mass::tons(20);
+/// Насколько двигатель тяжелее метанового: преобразователи и панели или реактор с радиаторами.
+pub const fn engine_mass(drive: Drive) -> Mass {
+    match drive {
+        Drive::Methane => Mass::ZERO,
+        Drive::Ion => Mass::tons(2),
+        Drive::Fusion => Mass::tons(3),
+    }
+}
+
+/// Запас воды сверх расчёта, %: за месяцы пути и дом, и цель успевают уйти дальше, чем ждали.
+pub const WATER_RESERVE: i64 = 10;
+
 /// С таким остатком горючего новый комбайн прилетает к хозяину.
 pub const NEW_HARVESTER_PROPELLANT: Mass = Mass::tons(10);
 
+/// То же для комбайна с ионным двигателем, вода.
+pub const NEW_HARVESTER_WATER: Mass = Mass::tons(2);
+
 // Мощность, Вт. Солнце здесь даёт 177 Вт/м², панели превращают в ток четверть.
 pub const HARVESTER_PANELS: i64 = 11_000; // 250 м²
+/// Панели ионного двигателя комбайна: ещё 2500 м². В полёте всё уходит в тягу.
+pub const ION_PANELS: i64 = 110_000;
+/// Сколько тока даёт термоядерный реактор на стоянке, если двигатель исправен.
+pub const REACTOR_POWER: i64 = 200_000;
 pub const HARVESTER_IDLE: i64 = 2_000;
 pub const DRILL_POWER: i64 = 6_000;
 pub const MODULE_PANELS: i64 = 220_000; // 5000 м²
@@ -96,12 +141,21 @@ pub const fn price(good: Good) -> Price {
         // Железо продают, чтобы было из чего отлить болванки, если своего рядом нет.
         Good::Iron => Price { sell: 250, buy: Some(400) },
         Good::Oxygen => Price { sell: 10, buy: Some(30) },
-        Good::Water => Price { sell: 5, buy: None },
+        // Воду продают ради ионных и термоядерных двигателей.
+        Good::Water => Price { sell: 5, buy: Some(20) },
     }
 }
 
 pub const PART_PRICE: i64 = 6_000;
 pub const HARVESTER_PRICE: i64 = 150_000;
+/// Двигатель вместе с установкой.
+pub const fn engine_price(drive: Drive) -> i64 {
+    match drive {
+        Drive::Methane => 10_000,
+        Drive::Ion => 60_000,
+        Drive::Fusion => PENSION,
+    }
+}
 /// Столько нужно накопить на пенсию.
 pub const PENSION: i64 = 2_000_000;
 pub const PART_MASS: Mass = Mass::kg(50);
@@ -136,8 +190,10 @@ pub const OXYGEN_ALARMS: [i64; 4] = [30, 10, 3, 1];
 
 /// Вероятность дожить до времени `t` без поломки – `exp(-(t/T)²)`: новый узел ломается редко, старый часто.
 /// Здесь `T`, сутки работы. Панели и передатчик работают всегда, двигатель – пока корабль летит.
-pub const fn node_life(node: Node) -> i64 {
+/// Ионный двигатель летит впятеро дольше, но и служит дольше: такие на испытаниях работали больше 50 000 часов.
+pub const fn node_life(node: Node, drive: Drive) -> i64 {
     match node {
+        Node::Engine if matches!(drive, Drive::Ion) => 1000,
         Node::Panels => 400,
         Node::Engine => 200,
         Node::Drill => 100,
@@ -182,6 +238,8 @@ pub const SOS_COST: i64 = 20_000;
 pub const SOS_BREATH_DAYS: i64 = 60;
 /// Горючее для комбайна, который застрял вместе с модулем у камня без воды: хватит слетать на Цереру с грузом 5 т.
 pub const SOS_HOME_PROPELLANT: Mass = Mass::tons(10);
+/// То же водой для ионного или термоядерного.
+pub const SOS_HOME_WATER: Mass = Mass::tons(4);
 /// Какую часть выручки Церера удерживает в счёт долга: одну `n`-ю.
 pub const DEBT_SHARE: i64 = 2;
 
@@ -204,6 +262,8 @@ pub const USUAL_WEALTH: i64 = 100_000;
 pub const FAME_DAYS: i64 = 60;
 /// Насколько известнее становится тот, кто откупился, кр.
 pub const YIELD_FAME: i64 = 100_000;
+/// Насколько известнее становится покупатель термоядерного двигателя, кр.
+pub const FUSION_FAME: i64 = 500_000;
 /// На комбайн, который работает вдали, нападают в одном случае из стольких.
 pub const AMBUSH_ONE_IN: i64 = 3;
 /// Сколько пираты летят к модулю (от и до).

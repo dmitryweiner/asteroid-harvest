@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ceres::Purchase;
 use crate::charts::Body;
+use crate::flight::Drive;
 use crate::goods::{Good, Node, Stock};
 use crate::pirates::Threat;
 use crate::rocks::{RockId, RockKind};
@@ -28,6 +29,10 @@ pub enum Failure {
     NoPart,
     BrokenEngine,
     BrokenDrill,
+    /// Ионному двигателю нужен ток от панелей.
+    BrokenPanels,
+    /// С ионной тягой от пиратов не уйти.
+    TooSlowToFlee,
     /// Того, кого летели выручать, на месте нет.
     ShipNotFound,
     RockNotFound,
@@ -51,6 +56,11 @@ pub enum News {
         ship: ShipId,
         mass: Mass,
         paid: i64,
+    },
+    /// Топливо слили обратно на склад.
+    Drained {
+        ship: ShipId,
+        mass: Mass,
     },
     LowReturnFuel {
         ship: ShipId,
@@ -117,6 +127,13 @@ pub enum News {
     Bought {
         what: Purchase,
         money: i64,
+    },
+    /// На Церере поставили другой двигатель. `refund` – сколько вернули за слитое из баков.
+    Refitted {
+        ship: ShipId,
+        drive: Drive,
+        paid: i64,
+        refund: i64,
     },
     Introduced {
         ship: ShipId,

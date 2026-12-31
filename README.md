@@ -153,7 +153,7 @@
 - Мир игры – [docs/LEGEND.md](docs/LEGEND.md)
 - Правила – [docs/SPEC.md](docs/SPEC.md)
 - Планы – [первая версия](plans/2026-12-30-first-version.md), [пожелания игроков](plans/2026-12-31-player-wishes.md),
-  [пираты](plans/2026-12-31-pirates.md)
+  [пираты](plans/2026-12-31-pirates.md), [двигатели](plans/2026-12-31-engines.md)
 
 ## Лицензия
 

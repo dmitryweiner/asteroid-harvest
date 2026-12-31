@@ -7,7 +7,7 @@ use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Widget, Wrap};
 use world::balance::PENSION;
-use world::{Location, Look, Place, Point, RaidPhase, ShipKind, ShipView, View};
+use world::{Drive, Location, Look, Place, Point, RaidPhase, ShipKind, ShipView, View};
 
 use crate::app::{App, Picture};
 use crate::format::*;
@@ -439,9 +439,12 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App, view: &View) {
     let mut spans = gauge("Кислород", view.breath_days, BREATH_SCALE, breath, [10, 30]);
     let charge = menu::charge_percent(view.module());
     spans.extend(gauge("Заряд", charge, 100, format!("{charge}%"), [20, 50]));
-    let fuel = world::propellant_in(&view.module().report.hold);
-    // Без готового горючего жить можно, поэтому красным оно не бывает.
-    spans.extend(gauge("Горючее", fuel.whole_kg() / 1000, FUEL_SCALE, mass(fuel), [0, 10]));
+    // Пока хоть кто-нибудь летает на метане, важнее всего горючее. Без него жить можно, поэтому красным оно не бывает.
+    let methane = view.ships.iter().any(|ship| !ship.drive.burns_water());
+    let (name, drive, low) =
+        if methane { ("Горючее", Drive::Methane, 10) } else { ("Вода", Drive::Ion, 3) };
+    let fuel = world::fuel_in(drive, &view.module().report.hold);
+    spans.extend(gauge(name, fuel.whole_kg() / 1000, FUEL_SCALE, mass(fuel), [0, low]));
     frame.render_widget(Line::from(spans), lower);
     let (text, color) = fleet_state(view);
     frame.render_widget(Line::from(format!("{text} ").fg(color)).right_aligned(), lower);

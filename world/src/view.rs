@@ -4,6 +4,7 @@ use crate::balance::{CRUISE_SPEED, RADAR_RANGE};
 use crate::base::{Base, breath_days};
 use crate::ceres::Warehouse;
 use crate::charts::Chart;
+use crate::flight::Drive;
 use crate::goods::Good;
 use crate::pirates::RaidView;
 use crate::reports::Report;
@@ -67,6 +68,7 @@ pub struct ShipView {
     pub id: ShipId,
     pub kind: ShipKind,
     pub name: String,
+    pub drive: Drive,
     pub in_touch: bool,
     /// Стоит рядом с модулем.
     pub home: bool,
@@ -124,6 +126,7 @@ impl World {
                 id: ship.id,
                 kind: ship.kind,
                 name: ship.name.clone(),
+                drive: ship.drive,
                 in_touch: self.in_touch(index),
                 home: self.is_home(index),
                 excess: self.excess_cargo(index).filter(|_| self.in_touch(index)),

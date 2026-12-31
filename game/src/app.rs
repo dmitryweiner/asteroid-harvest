@@ -383,6 +383,17 @@ impl App {
     fn choose(&mut self, choice: Choice) {
         match choice {
             Choice::Open(page) => self.open(page),
+            Choice::Turn(page) => {
+                if let Some(top) = self.menus.last_mut() {
+                    top.0 = page;
+                }
+            }
+            Choice::Return(page) => {
+                self.menus.pop();
+                if let Some(top) = self.menus.last_mut() {
+                    top.0 = page;
+                }
+            }
             Choice::Close => self.menus.clear(),
             Choice::Do(command) => {
                 if self.command(command) {
@@ -500,6 +511,56 @@ mod tests {
         let task = app.game.view().ships[1].report.task.clone().unwrap();
         assert!(task.repeat && matches!(task.order, Order::Mine { .. }), "{task:?}");
         assert_eq!(app.toast(), Some("Приказ отправлен"));
+    }
+
+    #[test]
+    fn cargo_on_ceres_is_picked_line_by_line() {
+        let mut app = app();
+        type_keys(&mut app, "c");
+        for _ in 0..2 {
+            type_keys(&mut app, "<c");
+            pick(&mut app, "Запчасть: бур");
+        }
+        type_keys(&mut app, "c");
+        pick(&mut app, "Купить кислород");
+        pick(&mut app, "5 т");
+        type_keys(&mut app, "s");
+        for text in ["YOLO812", "Забрать заказ", "Забрать выбранное"] {
+            pick(&mut app, text);
+        }
+        assert_eq!(app.toast(), Some("Сначала отметьте, что забрать"));
+        for text in ["кислород", "2 т", "бур"] {
+            pick(&mut app, text);
+        }
+        assert_eq!(app.menus.len(), 3, "выбор остаётся на той же странице");
+        for text in ["Забрать выбранное, 2", "Выполнять"] {
+            pick(&mut app, text);
+        }
+        let task = app.game.view().ships[1].report.task.clone().unwrap();
+        let Order::CollectSome(pick) = task.order else { panic!("{task:?}") };
+        assert_eq!(pick.goods[world::Good::Oxygen], world::Mass::tons(2));
+        assert_eq!((pick.goods.total(), pick.parts.total()), (world::Mass::tons(2), 1));
+    }
+
+    #[test]
+    fn fuel_poured_by_mistake_goes_back() {
+        let mut app = app();
+        let before = app.game.view().module().report.hold.clone();
+        type_keys(&mut app, "s");
+        for text in ["YOLO812", "Заправить", "20 т"] {
+            pick(&mut app, text);
+        }
+        assert!(app.game.view().module().report.hold != before);
+        type_keys(&mut app, "s");
+        for text in ["YOLO812", "Слить горючее", "Всё"] {
+            pick(&mut app, text);
+        }
+        assert_eq!(app.game.view().module().report.hold, before);
+        type_keys(&mut app, "s");
+        pick(&mut app, "YOLO812");
+        let (page, _) = app.menus.last().unwrap().clone();
+        let menu = menu::build(&page, &app.game, &app.settings);
+        assert!(!menu.items.iter().any(|item| item.label.contains("Слить")), "сливать больше нечего");
     }
 
     #[test]

@@ -8,10 +8,10 @@ use std::time::Duration;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Color;
-use world::balance::{CRUISE_SPEED, HARVESTER_HOLD, HARVESTER_TANK, THRUST_MM_S2};
+use world::balance::{HARVESTER_HOLD, HARVESTER_TANK};
 use world::{
-    Good, Leg, Location, Mass, Node, Order, Place, Processor, ShipKind, ShipView, Stock, Time, View,
-    propellant_in,
+    Drive, Good, Leg, Location, Mass, Node, Order, Place, Processor, ShipKind, ShipView, Stock, Time, View,
+    fuel_in,
 };
 
 use crate::format::{duration, good, mass};
@@ -114,8 +114,8 @@ fn moment(view: &View, ship: &ShipView) -> Time {
 }
 
 fn stage(leg: &Leg, now: Time) -> Doing {
-    // Столько длится разгон, а на коротком перелёте – половина пути.
-    let burn = (CRUISE_SPEED * 1000 / THRUST_MM_S2).min((leg.arrive - leg.depart) / 2);
+    // На коротком перелёте разгон – половина пути, а у ионного двигателя так всегда.
+    let burn = leg.thrust.min((leg.arrive - leg.depart) / 2);
     if now - leg.depart < burn {
         Doing::SpeedingUp
     } else if leg.arrive - now <= burn {
@@ -152,6 +152,8 @@ pub fn caption(view: &View, ship: &ShipView) -> String {
         return "Темно: батарея пуста".into();
     }
     match doing(view, ship) {
+        Doing::SpeedingUp if ship.drive == Drive::Ion => "Разгоняется. Не сразу заметно".into(),
+        Doing::Braking if ship.drive == Drive::Ion => "Тормозит. Это надолго".into(),
         Doing::SpeedingUp => "Разгоняется".into(),
         Doing::Coasting => "Летит по инерции, двигатель выключен".into(),
         Doing::Braking => "Тормозит: развернулся двигателем вперёд".into(),
@@ -199,7 +201,7 @@ pub fn draw(buffer: &mut Buffer, area: Rect, size: Size, view: &View, ship: &Shi
     let count = |letter| size.art(ship.kind).flat_map(str::chars).filter(|one| *one == letter).count();
     let cargo = if module { Vec::new() } else { filling(&report.hold, HARVESTER_HOLD, count('C')) };
     let (fuel, tank) = if module {
-        (propellant_in(&report.hold), Mass::tons(40))
+        (fuel_in(ship.drive, &report.hold), Mass::tons(40))
     } else {
         (report.propellant, HARVESTER_TANK)
     };
@@ -223,6 +225,12 @@ pub fn draw(buffer: &mut Buffer, area: Rect, size: Size, view: &View, ship: &Shi
             };
             let ground = ('▄', Color::DarkGray);
             let flame = match flicker {
+                // Ионный факел тусклый и ровный, термоядерный – бело-голубой.
+                0..=2 if ship.drive == Drive::Ion => ('░', Color::Blue),
+                _ if ship.drive == Drive::Ion => (' ', Color::Reset),
+                0 | 1 if ship.drive == Drive::Fusion => ('█', Color::White),
+                2 | 3 if ship.drive == Drive::Fusion => ('▓', Color::LightCyan),
+                _ if ship.drive == Drive::Fusion => ('▒', Color::LightBlue),
                 0 | 1 => ('▓', Color::LightYellow),
                 2 => ('▒', Color::Yellow),
                 3 => ('░', Color::LightRed),
@@ -285,7 +293,10 @@ pub fn draw(buffer: &mut Buffer, area: Rect, size: Size, view: &View, ship: &Shi
 pub fn load(ship: &ShipView) -> String {
     match ship.kind {
         ShipKind::Harvester => format!("баки {} из {}", mass(ship.report.propellant), mass(HARVESTER_TANK)),
-        ShipKind::Module => format!("горючего готово {}", mass(propellant_in(&ship.report.hold))),
+        ShipKind::Module if ship.drive.burns_water() => {
+            format!("воды {}", mass(fuel_in(ship.drive, &ship.report.hold)))
+        }
+        ShipKind::Module => format!("горючего готово {}", mass(fuel_in(ship.drive, &ship.report.hold))),
     }
 }
 

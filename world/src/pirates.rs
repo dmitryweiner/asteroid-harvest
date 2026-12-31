@@ -107,6 +107,10 @@ impl Danger {
     pub(crate) fn for_newcomer() -> Danger {
         Danger { quiet_until: Some(RAID_QUIET), ..Danger::default() }
     }
+    /// О покупке термоядерного двигателя говорит весь Пояс.
+    pub(crate) fn hear_of_fusion(&mut self) {
+        self.fame += FUSION_FAME;
+    }
 
     pub(crate) fn hear_of_sale(&mut self, money: i64) {
         self.fame += money;
@@ -411,6 +415,19 @@ impl World {
             self.fire_by_itself(owner, home);
         }
         self.pirates_fire(owner, home);
+    }
+
+    /// Знает ли корабль, что пираты летят к нему. Ионной тяги не хватит, чтобы от них уйти.
+    pub(crate) fn is_hunted(&self, index: usize) -> bool {
+        let ship = &self.ships[index];
+        let danger = &self.prospectors[ship.owner.0 as usize].danger;
+        match ship.kind {
+            ShipKind::Module => danger
+                .raid
+                .as_ref()
+                .is_some_and(|raid| raid.seen && !matches!(raid.stage, Stage::Leaving { .. })),
+            ShipKind::Harvester => danger.ambush.as_ref().is_some_and(|ambush| ambush.ship == ship.id),
+        }
     }
 
     fn see_raid(&mut self, owner: ProspectorId) {

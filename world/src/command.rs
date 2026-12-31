@@ -3,11 +3,12 @@
 use serde::{Deserialize, Serialize};
 
 use crate::base::Processor;
-use crate::ceres::Purchase;
+use crate::ceres::{Purchase, Warehouse};
 use crate::charts::Look;
+use crate::flight::Drive;
 use crate::goods::{Good, Node, Stock};
 use crate::news::News;
-use crate::orders::{BALLAST, Destination, Order, Task};
+use crate::orders::{BALLAST, Destination, Order, Task, pour_back};
 use crate::pirates::{Defence, Guard};
 use crate::ships::{Place, ShipId, ShipKind};
 use crate::units::Mass;
@@ -25,6 +26,11 @@ pub enum Command {
         ship: ShipId,
     },
     Buy(Purchase),
+    /// Поставить другой двигатель кораблю, который стоит на Церере.
+    Refit {
+        ship: ShipId,
+        drive: Drive,
+    },
     /// Подать сигнал бедствия.
     CallForHelp,
     SetProcessor(Processor),
@@ -44,6 +50,11 @@ pub enum Command {
     },
     /// Долить комбайну горючего у модуля или на Церере. Кислорода на складе может не остаться.
     Refuel {
+        ship: ShipId,
+        mass: Mass,
+    },
+    /// Слить топливо из баков комбайна обратно на склад модуля, если комбайн дома.
+    Drain {
         ship: ShipId,
         mass: Mass,
     },
@@ -76,6 +87,8 @@ pub enum Command {
     },
     /// Забрать заказ самому, если модуль на Церере.
     PickUp,
+    /// Забрать из заказа только это.
+    PickSome(Warehouse),
     /// Купить столько готового горючего прямо на склад, если модуль на Церере.
     FuelUp {
         mass: Mass,
@@ -146,6 +159,10 @@ impl World {
                 self.radio(index, None)
             }
             Command::Buy(what) => self.buy(owner, what),
+            Command::Refit { ship, drive } => {
+                let index = self.own_ship(owner, ship)?;
+                self.refit(index, drive)
+            }
             Command::CallForHelp => self.call_for_help(owner),
             Command::SetProcessor(mode) => {
                 self.set_processor(owner, mode);
@@ -172,11 +189,29 @@ impl World {
                     return Err(Refusal::WrongShip);
                 }
                 let at_ceres = self.ships[index].place() == Some(Place::Ceres) && self.in_touch(index);
-                if !self.is_home(index) && !at_ceres {
+                let own_water = self.can_melt_cargo(index) && self.in_touch(index);
+                if !self.is_home(index) && !at_ceres && !own_water {
                     return Err(Refusal::NotTogether);
                 }
                 let got = self.refuel(index, mass, false);
                 if got.is_zero() { Err(Refusal::Nothing) } else { Ok(()) }
+            }
+            Command::Drain { ship, mass } => {
+                let index = self.own_ship(owner, ship)?;
+                if self.ships[index].kind == ShipKind::Module {
+                    return Err(Refusal::WrongShip);
+                }
+                if !self.is_home(index) {
+                    return Err(Refusal::NotTogether);
+                }
+                let mass = mass.min(self.ships[index].propellant);
+                if mass.is_zero() {
+                    return Err(Refusal::Nothing);
+                }
+                self.ships[index].propellant -= mass;
+                pour_back(self.ships[index].drive, &mut self.ships[home].hold, mass);
+                self.report(index, News::Drained { ship, mass });
+                Ok(())
             }
             Command::Charge { from, to } => {
                 let (from, to) = (self.own_ship(owner, from)?, self.own_ship(owner, to)?);
@@ -241,11 +276,12 @@ impl World {
                 }
                 self.fuel_up(owner, home, mass)
             }
-            Command::PickUp => {
+            Command::PickUp | Command::PickSome(_) => {
+                let pick = if let Command::PickSome(pick) = &command { Some(pick) } else { None };
                 if self.ships[home].place() != Some(Place::Ceres) {
                     return Err(Refusal::NotOnCeres);
                 }
-                if self.load_purchases(home) { Ok(()) } else { Err(Refusal::Nothing) }
+                if self.load_purchases(home, pick) { Ok(()) } else { Err(Refusal::Nothing) }
             }
         }
     }
