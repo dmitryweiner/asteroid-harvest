@@ -6,14 +6,15 @@ use world::balance::{
     PRINT_TIME, SLUG_RANGE, SOS_BREATH_DAYS, SOS_COST, SOS_WAIT, SPECTRUM_RANGE, SURVEY_RANGE, price,
 };
 use world::{
-    Command, DAY, Defence, Depot, Destination, Good, Guard, Location, Look, Mass, Node, Order, Place, Point,
-    Processor, Purchase, RaidPhase, RaidView, RockId, RockKind, RockView, ShipId, ShipKind, ShipView, Stock,
-    View, fuel_from_raw, fuel_per_day, propellant_in, raw_for_fuel,
+    Body, Command, DAY, Defence, Depot, Destination, Good, Guard, Location, Look, Mass, Node, Order, Place,
+    Point, Processor, Purchase, RaidPhase, RaidView, RockId, RockKind, RockView, ShipId, ShipKind, ShipView,
+    Stock, View, fuel_from_raw, fuel_per_day, propellant_in, raw_for_fuel,
 };
 
 use crate::format::*;
 use crate::game::{Game, ME};
 use crate::journal::days;
+use crate::planets;
 use crate::rock_picture;
 use crate::settings::{Settings, Switch, Volume};
 
@@ -47,6 +48,8 @@ pub enum Page {
     Defence,
     Telescope,
     LookAt(RockId),
+    /// Церера и планеты.
+    Bodies,
     Help,
     HelpAbout(usize),
     Settings,
@@ -63,6 +66,8 @@ pub enum Choice {
     Switch(Switch),
     /// Показать снимок астероида.
     Show(RockId),
+    /// Сделать этого сейчас нельзя, но объяснить можно.
+    Explain(String),
     Close,
 }
 
@@ -294,6 +299,7 @@ pub fn build(page: &Page, game: &Game, settings: &Settings) -> Menu {
         Page::Sos => sos_page(view),
         Page::Defence => defence_page(view),
         Page::Telescope => telescope_page(view),
+        Page::Bodies => bodies_page(view),
         Page::LookAt(id) => {
             let mut menu = Menu::new(rock(*id));
             if let Some(rock) = view.rock(*id) {
@@ -1026,6 +1032,35 @@ fn mine_good(view: &View, ship: ShipId, id: RockId) -> Menu {
     menu
 }
 
+/// Небесные тела в порядке `Body::ALL`.
+fn bodies_page(view: &View) -> Menu {
+    let mut menu = Menu::new("Просто посмотреть");
+    menu.say("Пользы никакой, зато красиво. Снимок будет готов через час.");
+    for body in Body::ALL {
+        let name = planets::name(body);
+        let Some(sight) = planets::sight(view, body) else {
+            menu.add(
+                format!("{name:<10} вы на ней"),
+                Choice::Explain("Выйдите наружу и посмотрите под ноги".into()),
+            );
+            continue;
+        };
+        let away = distance(sight.distance);
+        if sight.is_hidden() {
+            let wait = match planets::days_hidden(view, body) {
+                Some(left) => format!("рядом Солнце, покажется через {}", days(left)),
+                None => "рядом Солнце, не видно".into(),
+            };
+            let why = Choice::Explain("Туда нельзя: телескоп смотрел бы почти на Солнце".into());
+            menu.add(format!("{name:<10}{away:>13}   {wait}"), why);
+        } else {
+            let label = format!("{name:<10}{away:>13}   освещено {}%", sight.lit());
+            menu.add(label, Choice::Do(Command::Observe(Look::Body(body))));
+        }
+    }
+    menu
+}
+
 fn telescope_page(view: &View) -> Menu {
     let mut menu = Menu::new("Телескоп");
     if let Some(watch) = &view.base.telescope {
@@ -1038,6 +1073,7 @@ fn telescope_page(view: &View) -> Menu {
         let label = format!("Тепловой: где {} и жив ли он (6 ч)", ship(one));
         menu.add(label, Choice::Do(Command::Observe(Look::Thermal(one.id))));
     }
+    menu.open("Просто посмотреть: Церера, Земля и другие (1 ч)…", Page::Bodies);
     for one in rocks_by_distance(view) {
         menu.open(rock_line(view, one), Page::LookAt(one.chart.rock));
     }
@@ -1050,6 +1086,7 @@ pub fn look(view: &View, look: Look) -> String {
         Look::Spectrum(id) => format!("{}, состав", rock(id)),
         Look::Thermal(id) => view.ship(id).map_or("корабль".into(), |one| ship(one).to_string()),
         Look::Survey => "обзор неба".into(),
+        Look::Body(body) => planets::name(body).into(),
     }
 }
 

@@ -5,10 +5,11 @@
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
-use world::{DAY, Look, Place, Point, RockId, Time, View};
+use world::{Body, DAY, Look, Place, Point, RockId, Time, View};
 
 use crate::format;
 use crate::menu;
+use crate::planets::{self, Sight};
 
 /// Поле зрения по ширине, градусы, от крупного увеличения к мелкому.
 const FIELDS: [f64; 6] = [10.0, 20.0, 45.0, 90.0, 180.0, 360.0];
@@ -40,6 +41,8 @@ impl Default for SkyEye {
 pub struct Thing {
     pub name: String,
     pub rock: Option<RockId>,
+    /// Церера или планета.
+    pub body: Option<Body>,
     /// До Солнца расстояние не пишем: оно не меняется.
     pub distance: Option<i64>,
     at: Direction,
@@ -76,6 +79,11 @@ impl SkyEye {
         });
     }
 
+    /// Старатель повернул телескоп сам.
+    pub fn is_turned(&self) -> bool {
+        self.center.is_some()
+    }
+
     pub fn reset(&mut self) {
         self.center = None;
     }
@@ -89,6 +97,7 @@ impl SkyEye {
                 view.rock(id).map(|rock| rock_direction(view, id, rock.place))
             }
             Some((Look::Thermal(id), _)) => view.ship(id).map(|ship| direction(view, ship.place, 0.0)),
+            Some((Look::Body(body), _)) => planets::sight(view, body).map(|sight| body_direction(&sight)),
             // При обзоре неба телескоп обходит весь круг.
             Some((Look::Survey, left)) => {
                 let done = 1.0 - left as f64 / world::balance::LOOK_SURVEY as f64;
@@ -126,19 +135,30 @@ fn rock_direction(view: &View, id: RockId, place: Point) -> Direction {
     direction(view, place, above)
 }
 
+fn body_symbol(body: Body) -> (char, Color) {
+    match body {
+        Body::Ceres => ('C', Color::LightMagenta),
+        Body::Mercury => ('●', Color::Gray),
+        Body::Venus | Body::Saturn => ('●', Color::LightYellow),
+        Body::Earth => ('●', Color::LightBlue),
+        Body::Mars => ('●', Color::LightRed),
+        Body::Jupiter => ('●', Color::White),
+        Body::Uranus | Body::Neptune => ('●', Color::LightCyan),
+    }
+}
+
+fn body_direction(sight: &Sight) -> Direction {
+    Direction { around: sight.around, above: sight.above }
+}
+
 fn things(view: &View) -> Vec<Thing> {
     let here = view.module().place;
     let mut things = Vec::new();
     let mut add = |name: String, rock, distance, at, symbol, color| {
-        things.push(Thing { name, rock, distance, at, symbol, color });
+        things.push(Thing { name, rock, body: None, distance, at, symbol, color });
     };
     // Солнце на карте внизу и так далеко, что стоит на месте.
     add("Солнце".into(), None, None, Direction { around: -90.0, above: 0.0 }, 'O', Color::LightYellow);
-    let ceres = here.distance(Point::CERES);
-    if ceres > 0 {
-        let at = direction(view, Point::CERES, 0.0);
-        add("Церера".into(), None, Some(ceres), at, 'C', Color::LightMagenta);
-    }
     for one in &view.rocks {
         let distance = one.place.distance(here);
         let under_us = view.module().report.location == world::Location::At(Place::Rock(one.chart.rock));
@@ -152,7 +172,24 @@ fn things(view: &View) -> Vec<Thing> {
         let at = direction(view, ship.place, 0.0);
         add(ship.name.clone(), None, Some(ship.place.distance(here)), at, '<', Color::White);
     }
-    things
+    let bodies = Body::ALL.into_iter().filter_map(|body| Some((body, planets::sight(view, body)?)));
+    let mut all: Vec<Thing> = bodies
+        .map(|(body, sight)| {
+            let (symbol, color) = body_symbol(body);
+            Thing {
+                name: planets::name(body).into(),
+                rock: None,
+                body: Some(body),
+                distance: Some(sight.distance),
+                at: body_direction(&sight),
+                symbol,
+                color,
+            }
+        })
+        .collect();
+    // Планеты дальше всех, поэтому камни и корабли рисуются поверх них.
+    all.append(&mut things);
+    all
 }
 
 /// Кусок строки: её номер, первая и последняя клетка.

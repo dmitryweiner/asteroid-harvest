@@ -211,3 +211,15 @@ fn ship_is_exactly_where_its_rock_is() {
         assert_eq!(view.module().place, view.rock(home).unwrap().place, "{}", world.time);
     }
 }
+
+#[test]
+fn an_hour_is_enough_to_admire_a_planet() {
+    let mut world = world();
+    for body in Body::ALL {
+        let start = world.time();
+        world.execute(ME, Command::Observe(Look::Body(body))).unwrap();
+        run_until(&mut world, 1, |news| *news == News::BodySeen { body });
+        assert_eq!(world.time() - start, LOOK_BODY);
+        assert!(world.view(ME).base.telescope.is_none());
+    }
+}

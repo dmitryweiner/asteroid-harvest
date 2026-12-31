@@ -6,6 +6,7 @@ use world::{
 };
 
 use crate::format::*;
+use crate::planets;
 use crate::settings::Settings;
 
 /// Насколько запись важна. От этого зависит только цвет.
@@ -449,6 +450,9 @@ fn phrase(view: &View, time: Time, news: &News) -> (String, String, Tone) {
                 _ => Good,
             };
             (telescope(), format!("{} – {}", rock(*id), found(*kind)), tone)
+        }
+        News::BodySeen { body } => {
+            (telescope(), format!("{}. {}", planets::name(*body), planets::remark(*body, time)), Calm)
         }
         News::RockGone { rock: id } => {
             (telescope(), format!("{} из наших мест ушёл, вычёркиваю", rock(*id)), Calm)

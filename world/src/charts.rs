@@ -38,6 +38,35 @@ impl Chart {
     }
 }
 
+/// На что можно посмотреть просто так.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Body {
+    Ceres,
+    Mercury,
+    Venus,
+    Earth,
+    Mars,
+    Jupiter,
+    Saturn,
+    Uranus,
+    Neptune,
+}
+
+impl Body {
+    /// Первой – соседка, остальные от Солнца.
+    pub const ALL: [Body; 9] = [
+        Body::Ceres,
+        Body::Mercury,
+        Body::Venus,
+        Body::Earth,
+        Body::Mars,
+        Body::Jupiter,
+        Body::Saturn,
+        Body::Uranus,
+        Body::Neptune,
+    ];
+}
+
 /// Диапазоны телескопа и то, на что он смотрит.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Look {
@@ -49,6 +78,8 @@ pub enum Look {
     Thermal(ShipId),
     /// Видимый, всё небо: нет ли незнакомых камней.
     Survey,
+    /// Видимый: полюбоваться. Мир не знает, где планеты, для дела это не нужно.
+    Body(Body),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -200,6 +231,7 @@ impl World {
                 LOOK_THERMAL
             }
             Look::Survey => LOOK_SURVEY,
+            Look::Body(_) => LOOK_BODY,
         };
         self.ships[home].base.as_mut().expect("у модуля есть хозяйство").telescope =
             Some(Watch { look, left });
@@ -218,6 +250,7 @@ impl World {
         let look = watch.look;
         base.telescope = None;
         let news = match look {
+            Look::Body(body) => News::BodySeen { body },
             Look::Visible(id) | Look::Spectrum(id) => {
                 match self.rocks.iter().position(|rock| rock.id == id) {
                     None => {

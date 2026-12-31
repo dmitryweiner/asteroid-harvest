@@ -167,6 +167,7 @@ pub const LOOK_VISIBLE: Time = 2 * HOUR;
 pub const LOOK_SPECTRUM: Time = 8 * HOUR;
 pub const LOOK_THERMAL: Time = 6 * HOUR;
 pub const LOOK_SURVEY: Time = 2 * DAY;
+pub const LOOK_BODY: Time = HOUR;
 /// Дальше этого спектр стометрового камня уже не разобрать, м.
 pub const SPECTRUM_RANGE: i64 = 1_500_000_000;
 /// На таком расстоянии обзор неба замечает незнакомый камень, м.

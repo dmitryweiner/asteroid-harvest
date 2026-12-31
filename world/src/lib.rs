@@ -26,7 +26,7 @@ mod world;
 
 pub use base::{Base, Printing, Processor, breath_days, fuel_from_raw, fuel_per_day, raw_for_fuel};
 pub use ceres::{Purchase, Warehouse};
-pub use charts::{Chart, Look, Search, Watch};
+pub use charts::{Body, Chart, Look, Search, Watch};
 pub use command::{Command, Refusal};
 pub use flight::{Leg, travel_time};
 pub use goods::{Good, Node, Parts, Stock};
