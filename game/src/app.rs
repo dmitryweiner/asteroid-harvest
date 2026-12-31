@@ -30,7 +30,7 @@ pub struct App {
     pub sky: SkyEye,
     /// Радар открывается поверх всех окон.
     pub radar: RadarEye,
-    /// Настоящее время без пауз: по нему движется луч радара.
+    /// Настоящее время без пауз: по нему движутся рисунки.
     pub clock: Duration,
     pub settings: Settings,
     toast: Option<(String, Duration)>,
@@ -93,6 +93,7 @@ impl App {
         if !self.game.paused {
             self.clock += real;
         }
+        self.radar.advance(real, self.game.paused);
         self.over = !self.game.advance(real);
         self.hear();
     }

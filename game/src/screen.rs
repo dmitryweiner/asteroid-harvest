@@ -47,7 +47,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
             .border_style(Style::new().fg(Color::White));
         let inner = block.inner(top);
         frame.render_widget(block, top);
-        radar::draw(frame, inner, &app.radar, view, app.clock);
+        radar::draw(frame, inner, &app.radar, view);
     } else if app.expanded {
         draw_window(frame, top, app, view, app.window);
     } else {
