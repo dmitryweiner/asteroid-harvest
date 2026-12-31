@@ -53,7 +53,7 @@ pub(crate) fn cost_of(mass: Mass, cents: i64) -> i64 {
 }
 
 /// Цена килограмма готового горючего: часть метана на четыре части кислорода.
-pub(crate) fn propellant_cents() -> i64 {
+pub fn propellant_cents() -> i64 {
     let cents = |good| price(good).buy.expect("горючее на Церере продают");
     (cents(Good::Methane) + (PROPELLANT_PARTS - 1) * cents(Good::Oxygen)) / PROPELLANT_PARTS
 }
@@ -105,6 +105,22 @@ impl World {
         who.danger.hear_of_sale(money + held);
         // Квитанцию присылает Церера, поэтому она приходит, даже если сам корабль молчит.
         self.tell_by_radio(owner, News::Sold { ship: self.ships[index].id, good, mass, money, held });
+    }
+
+    /// Заправляет модуль у причала: метан и кислород сразу попадают на склад.
+    pub(crate) fn fuel_up(&mut self, owner: ProspectorId, home: usize, mass: Mass) -> Result<(), Refusal> {
+        let paid = cost_of(mass, propellant_cents());
+        let who = &mut self.prospectors[owner.0 as usize];
+        if paid > who.money {
+            return Err(Refusal::NoMoney);
+        }
+        who.money -= paid;
+        let methane = mass.part(1, PROPELLANT_PARTS);
+        let ship = &mut self.ships[home];
+        ship.hold[Good::Methane] += methane;
+        ship.hold[Good::Oxygen] += mass - methane;
+        self.tell(owner, News::Refueled { ship: self.ships[home].id, mass, paid });
+        Ok(())
     }
 
     /// Грузит оплаченное, сколько поместится. Возвращает, взяли ли хоть что-нибудь.

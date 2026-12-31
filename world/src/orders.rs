@@ -633,6 +633,17 @@ pub fn ballast_to_throw(hold: &Stock, parts: Mass) -> Option<Mass> {
     (excess <= ballast).then_some(excess)
 }
 
+/// Сколько горючего добавить на такой склад, чтобы модулю хватило на столько перелётов подряд.
+/// С округлением вверх до 100 кг.
+pub fn fuel_to_add(hold: &Stock, parts: Mass, flights: usize) -> Mass {
+    let ready = propellant_in(hold);
+    let rest = MODULE_DRY + hold.total() + parts - ready;
+    let need = (0..flights).fold(Mass::ZERO, |left, _| left + burn_to_arrive_with(rest + left));
+    let lack = (need - ready).or_zero();
+    // Килограмм – запас на округление.
+    if lack.is_zero() { lack } else { Mass::kg((lack.whole_kg() / 100 + 1) * 100) }
+}
+
 /// Забирает горючее из запаса целиком или не трогает его.
 fn take_propellant(stock: &mut Stock, mass: Mass) -> bool {
     let methane = mass.part(1, PROPELLANT_PARTS);

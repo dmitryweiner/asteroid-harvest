@@ -246,3 +246,39 @@ fn ballast_does_not_help_without_propellant() {
     hold[Good::Hydrocarbons] = Mass::tons(5);
     assert_eq!(ballast_to_throw(&hold, Mass::ZERO), None);
 }
+
+#[test]
+fn module_fuels_up_on_ceres_for_exactly_two_flights() {
+    let mut world = world();
+    let fuel = Mass::tons(1);
+    assert_eq!(world.execute(ME, Command::FuelUp { mass: fuel }), Err(Refusal::NotOnCeres));
+    world.ships[MODULE].location = Location::At(Place::Ceres);
+    world.ships[MODULE].hold = Stock::default();
+    world.ships[MODULE].hold[Good::Nickel] = Mass::tons(5);
+    // Воздух: в горючее он без метана не пойдёт.
+    world.ships[MODULE].hold[Good::Oxygen] = Mass::tons(6);
+    let parts = world.ships[MODULE].parts.mass();
+    let mass = fuel_to_add(&world.ships[MODULE].hold, parts, 2);
+    world.prospectors[0].money = 0;
+    assert_eq!(world.execute(ME, Command::FuelUp { mass }), Err(Refusal::NoMoney));
+
+    world.prospectors[0].money = 200_000;
+    world.execute(ME, Command::FuelUp { mass }).unwrap();
+    assert_eq!(world.prospectors[0].money, 200_000 - mass.whole_kg() * 164 / 100);
+    assert_eq!(propellant_in(&world.ships[MODULE].hold), mass);
+    assert_eq!(fuel_to_add(&world.ships[MODULE].hold, parts, 2), Mass::ZERO);
+    assert!(!fuel_to_add(&world.ships[MODULE].hold, parts, 3).is_zero());
+
+    let rock = metal_rock(&world);
+    for to in [Destination::Rock(rock), Destination::Ceres] {
+        order(&mut world, MODULE, Order::Fly { to }, false);
+        world.tick();
+        let Location::Flying(leg) = world.ships[MODULE].location.clone() else {
+            panic!("не взлетел")
+        };
+        world.ships[MODULE].location = Location::At(leg.bound);
+        world.ships[MODULE].task = None;
+    }
+    let left = propellant_in(&world.ships[MODULE].hold);
+    assert!(left < Mass::tons(1), "куплено не больше, чем надо: {left:?}");
+}
