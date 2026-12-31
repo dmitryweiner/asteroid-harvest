@@ -80,6 +80,14 @@ pub fn fuel_from_raw(stock: &Stock) -> Mass {
     water.part(80, 72)
 }
 
+/// Каким станет склад, когда переработчик сделает горючее из всего сырья.
+pub fn after_processing(stock: &Stock) -> Stock {
+    let mut stock = stock.clone();
+    let enough = (stock[Good::Water].whole_kg() + 1) * JOULES_PER_KG_WATER;
+    process(&mut stock, Processor::Fuel, enough);
+    stock
+}
+
 /// Сколько сырья нужно, чтобы сделать столько горючего: вода и углеводороды.
 pub fn raw_for_fuel(fuel: Mass) -> (Mass, Mass) {
     (fuel.part(72, 80), fuel.part(12, 80))

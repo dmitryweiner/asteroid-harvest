@@ -999,7 +999,7 @@ mod tests {
             assert!(text.contains(part), "нет «{part}»:\n{text}");
         }
         // До последнего пункта можно дойти.
-        for _ in 0..8 {
+        for _ in 0..9 {
             app.press(KeyCode::Down);
         }
         assert!(rendered(&app, 80, 24).contains("Защита от пиратов"));

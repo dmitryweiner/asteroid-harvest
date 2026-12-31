@@ -546,6 +546,7 @@ mod tests {
             Page::Telescope,
             Page::Help,
             Page::SellGood,
+            Page::ThrowGood,
             Page::Defence,
         ];
         let mut seen = 0;

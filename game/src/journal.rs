@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use world::{
     DAY, Failure, HOUR, Mass, News, Node, Purchase, Refusal, RockKind, ShipId, Stock, Threat, Time, View,
+    ballast_to_throw,
 };
 
 use crate::format::*;
@@ -290,6 +291,7 @@ pub fn refusal(why: Refusal) -> &'static str {
         Refusal::WrongShip => "Этот корабль такого не умеет",
         Refusal::NoMoney => "Денег не хватает. В долг Церера не даёт",
         Refusal::NotForSale => "Такого не продают",
+        Refusal::Vital => "Это горючее и воздух, их не выбрасывают",
         Refusal::NoRadio => "Связи нет: молчит передатчик или села батарея",
         Refusal::Dead => "Поздно",
         Refusal::Busy => "Принтер занят",
@@ -405,6 +407,17 @@ fn phrase(view: &View, time: Time, news: &News) -> (String, String, Tone) {
         News::Done { ship } if is_module(*ship) => (module(), "Приехали".into(), Calm),
         News::Done { ship } => (from(*ship), "Приказ выполнен, жду следующего".into(), Calm),
         News::CycleDone { ship } => (from(*ship), "Круг закончен, начинаю новый".into(), Calm),
+        News::Failed { ship, why: Failure::NoFuel } if is_module(*ship) => {
+            let report = &view.module().report;
+            let text = match ballast_to_throw(&report.hold, report.parts.mass()) {
+                Some(excess) => format!(
+                    "Горючего не хватает, склад слишком тяжёлый. Если выбросить {}, полетим. M, «Выбросить со склада»",
+                    mass_up(excess)
+                ),
+                None => failure(Failure::NoFuel),
+            };
+            (module(), text, Bad)
+        }
         News::Failed { ship, why } => (from(*ship), failure(*why), Bad),
         News::RepeatStopped { ship } => (from(*ship), "Повторять задачу больше не буду".into(), Bad),
         News::BatteryDead { ship } if is_module(*ship) => {

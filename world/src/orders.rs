@@ -616,6 +616,23 @@ pub fn propellant_in(stock: &Stock) -> Mass {
     by_methane.min(by_oxygen)
 }
 
+/// Что модуль может выбросить со склада: всё, кроме горючего и воздуха.
+pub const BALLAST: [Good; 4] = [Good::Hydrocarbons, Good::Water, Good::Iron, Good::Nickel];
+
+/// Сколько модулю выбросить, чтобы горючего на таком складе хватило на перелёт. `None` – и так хватает
+/// или не поможет даже это.
+pub fn ballast_to_throw(hold: &Stock, parts: Mass) -> Option<Mass> {
+    let mass = MODULE_DRY + hold.total() + parts;
+    let liftable = propellant_in(hold).part(1000 + BURN_PER_MILLE, BURN_PER_MILLE);
+    if mass <= liftable {
+        return None;
+    }
+    // Килограмм сверху – запас на округление.
+    let excess = mass - liftable + Mass::kg(1);
+    let ballast = BALLAST.iter().fold(Mass::ZERO, |sum, good| sum + hold[*good]);
+    (excess <= ballast).then_some(excess)
+}
+
 /// Забирает горючее из запаса целиком или не трогает его.
 fn take_propellant(stock: &mut Stock, mass: Mass) -> bool {
     let methane = mass.part(1, PROPELLANT_PARTS);

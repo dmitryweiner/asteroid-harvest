@@ -5,9 +5,9 @@ use serde::{Deserialize, Serialize};
 use crate::base::Processor;
 use crate::ceres::Purchase;
 use crate::charts::Look;
-use crate::goods::{Good, Node};
+use crate::goods::{Good, Node, Stock};
 use crate::news::News;
-use crate::orders::{Destination, Order, Task};
+use crate::orders::{BALLAST, Destination, Order, Task};
 use crate::pirates::{Defence, Guard};
 use crate::ships::{Place, ShipId, ShipKind};
 use crate::units::Mass;
@@ -64,6 +64,11 @@ pub enum Command {
     Lighten {
         ship: ShipId,
     },
+    /// Выбросить со склада модуля. Горючее и воздух не выбрасываются.
+    Throw {
+        good: Good,
+        mass: Mass,
+    },
     /// Продать со склада модуля, если модуль на Церере.
     Sell {
         good: Good,
@@ -83,6 +88,8 @@ pub enum Refusal {
     WrongShip,
     NoMoney,
     NotForSale,
+    /// Это горючее или воздух, такое не выбрасывают.
+    Vital,
     /// Нет связи: сломан свой передатчик или села своя батарея.
     NoRadio,
     /// Старатель погиб.
@@ -203,6 +210,18 @@ impl World {
                 let excess = self.excess_cargo(index).ok_or(Refusal::Nothing)?;
                 let cargo = self.throw_out(index, excess);
                 self.report(index, News::Dumped { ship, cargo });
+                Ok(())
+            }
+            Command::Throw { good, mass } => {
+                if !BALLAST.contains(&good) {
+                    return Err(Refusal::Vital);
+                }
+                let mut cargo = Stock::default();
+                cargo[good] = self.ships[home].hold.take(good, mass);
+                if cargo.is_empty() {
+                    return Err(Refusal::Nothing);
+                }
+                self.tell(owner, News::Dumped { ship: self.ships[home].id, cargo });
                 Ok(())
             }
             Command::Sell { good, mass } => {
