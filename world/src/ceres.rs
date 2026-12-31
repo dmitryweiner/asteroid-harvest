@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::balance::*;
 use crate::command::Refusal;
+use crate::flight::Drive;
 use crate::goods::{Good, Node, Parts, Stock};
 use crate::news::News;
 use crate::orders::{Destination, Order, Task};
@@ -17,6 +18,8 @@ pub enum Purchase {
     Good(Good, Mass),
     Part(Node),
     Harvester,
+    /// Новый комбайн сразу с ионным двигателем.
+    IonHarvester,
 }
 
 impl Purchase {
@@ -26,6 +29,7 @@ impl Purchase {
             Purchase::Good(good, mass) => price(good).buy.map(|cents| cost_of(mass, cents)),
             Purchase::Part(_) => Some(PART_PRICE),
             Purchase::Harvester => Some(HARVESTER_PRICE),
+            Purchase::IonHarvester => Some(HARVESTER_PRICE + engine_price(Drive::Ion)),
         }
     }
 }
@@ -58,6 +62,15 @@ pub fn propellant_cents() -> i64 {
     (cents(Good::Methane) + (PROPELLANT_PARTS - 1) * cents(Good::Oxygen)) / PROPELLANT_PARTS
 }
 
+/// Цена килограмма того, на чём летает такой двигатель.
+pub fn fuel_cents(drive: Drive) -> i64 {
+    if drive.burns_water() {
+        price(Good::Water).buy.expect("воду на Церере продают")
+    } else {
+        propellant_cents()
+    }
+}
+
 impl World {
     pub(crate) fn buy(&mut self, owner: ProspectorId, what: Purchase) -> Result<(), Refusal> {
         let cost = what.cost().ok_or(Refusal::NotForSale)?;
@@ -72,21 +85,67 @@ impl World {
         match what {
             Purchase::Good(good, mass) => who.warehouse.goods[good] += mass,
             Purchase::Part(node) => who.warehouse.parts.add(node),
-            Purchase::Harvester => self.launch_new_harvester(owner),
+            Purchase::Harvester => self.launch_new_harvester(owner, Drive::Methane),
+            Purchase::IonHarvester => self.launch_new_harvester(owner, Drive::Ion),
         }
         self.tell(owner, News::Bought { what, money: cost });
         Ok(())
     }
 
     /// Новый комбайн летит к хозяину сам, горючее на дорогу входит в цену.
-    fn launch_new_harvester(&mut self, owner: ProspectorId) {
+    fn launch_new_harvester(&mut self, owner: ProspectorId, drive: Drive) {
         let name = self.new_name();
         let index = self.add_ship(owner, ShipKind::Harvester, name, Place::Ceres);
         let order = Order::Fly { to: Destination::Home };
-        self.ships[index].propellant = NEW_HARVESTER_PROPELLANT
-            + crate::flight::burn_to_arrive_with(HARVESTER_DRY + NEW_HARVESTER_PROPELLANT);
+        self.ships[index].drive = drive;
+        self.ships[index].propellant = if drive.burns_water() {
+            NEW_HARVESTER_WATER + self.water_home(index, NEW_HARVESTER_WATER)
+        } else {
+            NEW_HARVESTER_PROPELLANT
+                + crate::flight::burn_to_arrive_with(HARVESTER_DRY + NEW_HARVESTER_PROPELLANT)
+        };
         self.ships[index].stranger = true;
         self.ships[index].task = Some(Task::new(order, false));
+    }
+
+    /// Меняет двигатель у причала Цереры. Старый остаётся там, а слитое из баков Церера покупает.
+    pub(crate) fn refit(&mut self, index: usize, drive: Drive) -> Result<(), Refusal> {
+        let ship = &self.ships[index];
+        let owner = ship.owner;
+        if ship.place() != Some(Place::Ceres) || !self.in_touch(index) {
+            return Err(Refusal::NotOnCeres);
+        }
+        if ship.drive == drive {
+            return Err(Refusal::Nothing);
+        }
+        let paid = engine_price(drive);
+        let refund = if ship.drive.burns_water() == drive.burns_water() {
+            0
+        } else if drive.burns_water() {
+            let methane = ship.propellant.part(1, PROPELLANT_PARTS);
+            cost_of(methane, price(Good::Methane).sell)
+                + cost_of(ship.propellant - methane, price(Good::Oxygen).sell)
+        } else {
+            cost_of(ship.propellant, price(Good::Water).sell)
+        };
+        let who = &mut self.prospectors[owner.0 as usize];
+        if paid > who.money + refund {
+            return Err(Refusal::NoMoney);
+        }
+        who.money += refund - paid;
+        if drive == Drive::Fusion {
+            who.danger.hear_of_fusion();
+        }
+        let ship = &mut self.ships[index];
+        if ship.drive.burns_water() != drive.burns_water() {
+            ship.propellant = Mass::ZERO;
+        }
+        ship.drive = drive;
+        ship.repair(Node::Engine);
+        let id = ship.id;
+        self.tell(owner, News::Refitted { ship: id, drive, paid, refund });
+        self.note(index);
+        Ok(())
     }
 
     /// Продаёт со склада или из трюма корабля, который стоит на Церере.
@@ -107,18 +166,23 @@ impl World {
         self.tell_by_radio(owner, News::Sold { ship: self.ships[index].id, good, mass, money, held });
     }
 
-    /// Заправляет модуль у причала: метан и кислород сразу попадают на склад.
+    /// Заправляет модуль у причала тем, на чём он летает. Всё сразу попадает на склад.
     pub(crate) fn fuel_up(&mut self, owner: ProspectorId, home: usize, mass: Mass) -> Result<(), Refusal> {
-        let paid = cost_of(mass, propellant_cents());
+        let drive = self.ships[home].drive;
+        let paid = cost_of(mass, fuel_cents(drive));
         let who = &mut self.prospectors[owner.0 as usize];
         if paid > who.money {
             return Err(Refusal::NoMoney);
         }
         who.money -= paid;
-        let methane = mass.part(1, PROPELLANT_PARTS);
-        let ship = &mut self.ships[home];
-        ship.hold[Good::Methane] += methane;
-        ship.hold[Good::Oxygen] += mass - methane;
+        let hold = &mut self.ships[home].hold;
+        if drive.burns_water() {
+            hold[Good::Water] += mass;
+        } else {
+            let methane = mass.part(1, PROPELLANT_PARTS);
+            hold[Good::Methane] += methane;
+            hold[Good::Oxygen] += mass - methane;
+        }
         self.tell(owner, News::Refueled { ship: self.ships[home].id, mass, paid });
         Ok(())
     }

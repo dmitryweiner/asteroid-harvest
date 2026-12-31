@@ -34,8 +34,9 @@ impl Report {
             parts: ship.parts.clone(),
             battery: ship.battery,
             task: ship.task.clone(),
-            wear: Node::ALL
-                .map(|node| ship.nodes[node as usize].worked * 100 / (balance::node_life(node) * DAY)),
+            wear: Node::ALL.map(|node| {
+                ship.nodes[node as usize].worked * 100 / (balance::node_life(node, ship.drive) * DAY)
+            }),
             broken: Node::ALL.into_iter().filter(|node| ship.has_node(*node) && !ship.works(*node)).collect(),
         }
     }

@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::balance::*;
 use crate::base::breath_days;
-use crate::ceres::{cost_of, propellant_cents};
-use crate::flight::{Leg, burn_to_arrive_with, burn_when_leaving_with, intercept, travel_time};
+use crate::ceres::{cost_of, fuel_cents};
+use crate::flight::{Drive, Flight, Leg, burn_to_arrive_with, flight, intercept};
 use crate::goods::{Good, Node, Stock};
 use crate::news::{Failure, News};
 use crate::rocks::RockId;
@@ -387,18 +387,32 @@ impl World {
         if !self.ships[index].works(Node::Engine) {
             return Progress::Failed(Failure::BrokenEngine);
         }
-        if let Err(why) = self.burn_for_departure(index) {
-            return Progress::Failed(why);
+        if self.ships[index].drive == Drive::Ion {
+            if !self.ships[index].works(Node::Panels) {
+                return Progress::Failed(Failure::BrokenPanels);
+            }
+            if self.is_hunted(index) {
+                return Progress::Failed(Failure::TooSlowToFlee);
+            }
         }
-        // Вылет из дома старатель видит в иллюминатор, даже если передатчик молчит.
-        let seen = self.in_touch(index);
+        let enough = match self.fill_tanks(index) {
+            Ok(enough) => enough,
+            Err(why) => return Progress::Failed(why),
+        };
         // Последний взгляд на камень перед вылетом.
         self.note_rock(index);
         let from = self.ship_position(index);
-        let (to, arrive) =
-            intercept(from, self.time, travel_time, |time| self.expected_position(owner, place, time));
-        let thrust = (CRUISE_SPEED * 1000 / THRUST_MM_S2).min((arrive - self.time) / 2);
-        let leg = Leg { from, to, bound: place, depart: self.time, arrive, thrust };
+        let (to, flight) = self.course(index, self.ships[index].mass(), from, self.time, place);
+        if let Err(why) = self.burn(index, flight.burn) {
+            return Progress::Failed(why);
+        }
+        if !enough {
+            self.report(index, News::LowReturnFuel { ship: self.ships[index].id });
+        }
+        // Вылет из дома старатель видит в иллюминатор, даже если передатчик молчит.
+        let seen = self.in_touch(index);
+        let arrive = self.time + flight.time;
+        let leg = Leg { from, to, bound: place, depart: self.time, arrive, thrust: flight.thrust };
         self.ships[index].location = Location::Flying(leg);
         if seen {
             self.tell(owner, News::Departed { ship: self.ships[index].id, to: place, arrive });
@@ -407,42 +421,75 @@ impl World {
         Progress::Going
     }
 
-    /// Заправляется, если есть где, и списывает горючее на ближайший перелёт.
-    fn burn_for_departure(&mut self, index: usize) -> Result<(), Failure> {
+    /// Курс на место, которое само движется: куда целиться и во что это обойдётся с массой `mass`.
+    fn course(&self, index: usize, mass: Mass, from: Point, leave: Time, place: Place) -> (Point, Flight) {
+        let ship = &self.ships[index];
+        let fly = |distance| flight(ship.drive, ship.kind, mass, distance);
+        let target = |time| self.expected_position(ship.owner, place, time);
+        let (to, _) = intercept(from, leave, |distance| fly(distance).time, target);
+        (to, fly(from.distance(to)))
+    }
+
+    /// Заправляется, если есть где. Возвращает, хватит ли и на обратный путь.
+    fn fill_tanks(&mut self, index: usize) -> Result<bool, Failure> {
         if self.ships[index].kind == ShipKind::Module {
-            let burn = burn_when_leaving_with(self.ships[index].mass());
-            let stock = &mut self.ships[index].hold;
-            return take_propellant(stock, burn).then_some(()).ok_or(Failure::NoFuel);
+            return Ok(true);
         }
         let task = self.ships[index].task.clone().expect("без приказа никто никуда не летит");
         let need = self.fuel_for(index, &task, &self.ships[index].hold);
-        let lack = (need - self.ships[index].propellant).or_zero();
-        let still_lacks = if lack.is_zero() { lack } else { lack - self.refuel(index, lack, task.repeat) };
+        let wanted = with_reserve(self.ships[index].drive, need);
+        let lack = (wanted - self.ships[index].propellant).or_zero();
+        if !lack.is_zero() {
+            self.refuel(index, lack, task.repeat);
+        }
         // Меньше килограмма – это погрешность округления, а не нехватка.
-        let enough = still_lacks < Mass::kg(1);
+        let enough = need - self.ships[index].propellant < Mass::kg(1);
         if !enough && task.repeat {
             return Err(Failure::NoFuel);
         }
+        Ok(enough)
+    }
+
+    /// Списывает горючее на перелёт или объясняет, почему его не хватает.
+    fn burn(&mut self, index: usize, burn: Mass) -> Result<(), Failure> {
         let ship = &mut self.ships[index];
-        let burn = burn_when_leaving_with(ship.mass());
+        if ship.kind == ShipKind::Module {
+            return take_fuel(ship.drive, &mut ship.hold, burn).then_some(()).ok_or(Failure::NoFuel);
+        }
         if ship.propellant < burn {
             let excess = self.excess_cargo(index);
             return Err(excess.map_or(Failure::NoFuel, |excess| Failure::Overloaded { excess }));
         }
         ship.propellant -= burn;
-        if !enough {
-            self.report(index, News::LowReturnFuel { ship: self.ships[index].id });
-        }
         Ok(())
     }
 
-    /// Сколько груза выбросить, чтобы хватило горючего на перелёт. Расход зависит от массы, а не от расстояния,
-    /// поэтому неважно, куда лететь. `None` – груз не мешает, не поможет и пустой трюм или горючее можно взять здесь.
+    /// Сколько воды нужно комбайну, чтобы без груза долететь домой и привезти ещё `left`. Уже с запасом.
+    pub(crate) fn water_home(&self, index: usize, left: Mass) -> Mass {
+        let ship = &self.ships[index];
+        let home = self.resolve(ship.owner, Destination::Home);
+        let empty = ship.dry_mass() + ship.parts.mass() + left;
+        let from = self.ship_position(index);
+        let need = settle(|water| self.course(index, empty + water, from, self.time, home).1.burn);
+        with_reserve(ship.drive, need) + Mass::kg(10)
+    }
+
+    /// Может ли комбайн залить в баки воду из собственного трюма.
+    pub(crate) fn can_melt_cargo(&self, index: usize) -> bool {
+        let ship = &self.ships[index];
+        ship.drive.burns_water() && ship.place().is_some() && !ship.hold[Good::Water].is_zero()
+    }
+
+    /// Сколько груза выбросить, чтобы хватило горючего на перелёт. На метане расход зависит от массы, а не
+    /// от расстояния, поэтому неважно, куда лететь. С водяным двигателем считаем дорогу домой. `None` – груз не мешает, не поможет и пустой трюм или горючее можно взять здесь.
     pub(crate) fn excess_cargo(&self, index: usize) -> Option<Mass> {
         let ship = &self.ships[index];
         let place = ship.place()?;
         if ship.kind == ShipKind::Module || place == Place::Ceres || self.is_home(index) {
             return None;
+        }
+        if ship.drive.burns_water() {
+            return self.excess_for_water(index);
         }
         let liftable = ship.propellant.part(1000 + BURN_PER_MILLE, BURN_PER_MILLE);
         if ship.mass() <= liftable {
@@ -453,13 +500,36 @@ impl World {
         (excess <= ship.hold.total()).then_some(excess)
     }
 
+    /// То же для водяного двигателя. Воду из трюма не выбрасывают: она сама топливо.
+    fn excess_for_water(&self, index: usize) -> Option<Mass> {
+        let ship = &self.ships[index];
+        let home = self.resolve(ship.owner, Destination::Home);
+        let from = self.ship_position(index);
+        let ready = ship.propellant + ship.hold[Good::Water];
+        let flies = |thrown: i64| {
+            let mass = ship.mass() - Mass::kg(thrown);
+            self.course(index, mass, from, self.time, home).1.burn <= ready
+        };
+        let cargo = (ship.hold.total() - ship.hold[Good::Water]).whole_kg();
+        if flies(0) || !flies(cargo) {
+            return None;
+        }
+        let (mut few, mut enough) = (0, cargo);
+        while enough - few > 1 {
+            let middle = (few + enough) / 2;
+            if flies(middle) { enough = middle } else { few = middle }
+        }
+        Some(Mass::kg(enough))
+    }
+
     /// Выбрасывает груз, начиная с самого дешёвого. Возвращает выброшенное.
     pub(crate) fn throw_out(&mut self, index: usize, excess: Mass) -> Stock {
         let mut goods = Good::ALL;
         goods.sort_by_key(|good| price(*good).sell);
         let mut left = excess;
         let mut thrown = Stock::default();
-        for good in goods {
+        let fuel = self.ships[index].drive.burns_water().then_some(Good::Water);
+        for good in goods.into_iter().filter(|good| Some(*good) != fuel) {
             let mass = self.ships[index].hold.take(good, left);
             thrown[good] = mass;
             left -= mass;
@@ -467,22 +537,22 @@ impl World {
         thrown
     }
 
-    /// Доливает горючее там, где стоит комбайн: у модуля из запасов, на Церере за деньги.
+    /// Доливает горючее там, где стоит комбайн: у модуля из запасов, на Церере за деньги, а воду – и из трюма.
     /// Берёт, сколько есть, а с `all_or_nothing` – или всё, или ничего. Возвращает, сколько долил.
     pub(crate) fn refuel(&mut self, index: usize, wanted: Mass, all_or_nothing: bool) -> Mass {
-        let owner = self.ships[index].owner;
+        let (owner, drive) = (self.ships[index].owner, self.ships[index].drive);
         let wanted = wanted.min((HARVESTER_TANK - self.ships[index].propellant).or_zero());
         let (mass, paid) = if self.is_home(index) {
             let home = self.module_index(owner);
             let stock = &mut self.ships[home].hold;
-            let mass = wanted.min(propellant_in(stock));
+            let mass = wanted.min(fuel_in(drive, stock));
             if all_or_nothing && mass < wanted {
                 return Mass::ZERO;
             }
-            take_propellant(stock, mass);
+            take_fuel(drive, stock, mass);
             (mass, 0)
         } else if self.ships[index].place() == Some(Place::Ceres) {
-            let cents = propellant_cents();
+            let cents = fuel_cents(drive);
             let money = &mut self.prospectors[owner.0 as usize].money;
             let affordable = Mass::kg(*money * 100 / cents);
             let mass = wanted.min(affordable);
@@ -492,6 +562,12 @@ impl World {
             let paid = cost_of(mass, cents);
             *money -= paid;
             (mass, paid)
+        } else if self.can_melt_cargo(index) {
+            let water = &self.ships[index].hold[Good::Water];
+            if all_or_nothing && *water < wanted {
+                return Mass::ZERO;
+            }
+            (self.ships[index].hold.take(Good::Water, wanted), 0)
         } else {
             return Mass::ZERO;
         };
@@ -515,6 +591,10 @@ impl World {
         } else if let Some(last) = hops.last() {
             let cargo = last.cargo;
             hops.push(Hop { work: 0, gift: Mass::ZERO, cargo, to: depot });
+        }
+        if ship.drive.burns_water() {
+            // Расход зависит от расстояний, а они – от времени в пути. Поэтому прикидываем весь приказ.
+            return settle(|water| self.simulate(index, &hops, water).1);
         }
         let need = hops.iter().rev().fold(Mass::ZERO, |left, hop| {
             let left = left + hop.gift;
@@ -569,6 +649,28 @@ impl World {
         (hops, work)
     }
 
+    /// Мысленно пролетает все перелёты, вылетев с таким запасом в баках. Когда закончит и сколько уйдёт.
+    fn simulate(&self, index: usize, hops: &[Hop], fuel: Mass) -> (Time, Mass) {
+        let ship = &self.ships[index];
+        let mut place = Some(ship.bound());
+        let (mut at, mut time) = match &ship.location {
+            Location::At(_) => (self.ship_position(index), self.time),
+            Location::Flying(leg) => (leg.to, leg.arrive),
+        };
+        let mut used = Mass::ZERO;
+        for hop in hops {
+            // Пока комбайн копает, камень вместе с ним дрейфует.
+            let leave = time + hop.work;
+            let from = place.map_or(at, |place| self.expected_position(ship.owner, place, leave));
+            let mass = ship.dry_mass() + hop.cargo + (fuel - used).or_zero();
+            let (to, flight) = self.course(index, mass, from, leave, hop.to);
+            (at, time) = (to, leave + flight.time);
+            used += flight.burn + hop.gift;
+            place = Some(hop.to);
+        }
+        (time, used)
+    }
+
     /// Прикидывает приказ, ничего не меняя. Без связи с кораблём прикидывать нечего.
     pub fn estimate(&self, owner: ProspectorId, ship: ShipId, order: &Order) -> Option<Estimate> {
         let index = self.ship_index(ship)?;
@@ -578,35 +680,24 @@ impl World {
         let ship = &self.ships[index];
         let task = Task::new(order.clone(), false);
         let (hops, work) = self.hops(index, &task, &ship.hold);
-        let mut place = Some(ship.bound());
-        let (mut at, mut time) = match &ship.location {
-            Location::At(_) => (self.ship_position(index), self.time),
-            Location::Flying(leg) => (leg.to, leg.arrive),
+        let fuel = |hold: &Stock| match ship.kind {
+            ShipKind::Harvester => with_reserve(ship.drive, self.fuel_for(index, &task, hold)),
+            ShipKind::Module => self.simulate(index, &hops, Mass::ZERO).1,
         };
-        for hop in &hops {
-            // Пока комбайн копает, камень вместе с ним дрейфует.
-            let leave = time + hop.work;
-            let from = place.map_or(at, |place| self.expected_position(ship.owner, place, leave));
-            (at, time) =
-                intercept(from, leave, travel_time, |time| self.expected_position(ship.owner, hop.to, time));
-            place = Some(hop.to);
-        }
-        let fuel = match ship.kind {
-            ShipKind::Harvester => self.fuel_for(index, &task, &ship.hold),
-            ShipKind::Module if hops.is_empty() => Mass::ZERO,
-            ShipKind::Module => burn_when_leaving_with(ship.mass()),
-        };
-        let fuel_if_unloaded = match ship.kind {
-            ShipKind::Harvester => self.fuel_for(index, &task, &Stock::default()),
-            ShipKind::Module => fuel,
-        };
+        let (fuel, fuel_if_unloaded) = (fuel(&ship.hold), fuel(&Stock::default()));
+        let tanks = if ship.kind == ShipKind::Module { Mass::ZERO } else { fuel.max(ship.propellant) };
+        let (time, _) = self.simulate(index, &hops, tanks);
         let from_home = match ship.kind {
             ShipKind::Module => fuel,
             ShipKind::Harvester if self.is_home(index) => (fuel - ship.propellant).or_zero(),
             ShipKind::Harvester => Mass::ZERO,
         };
         let oxygen = self.ships[self.module_index(ship.owner)].hold[Good::Oxygen];
-        let oxygen_burned = from_home.part(PROPELLANT_PARTS - 1, PROPELLANT_PARTS);
+        let oxygen_burned = if ship.drive.burns_water() {
+            Mass::ZERO
+        } else {
+            from_home.part(PROPELLANT_PARTS - 1, PROPELLANT_PARTS)
+        };
         let breath_days = breath_days((oxygen - oxygen_burned).or_zero());
         Some(Estimate { duration: time - self.time + work, fuel, fuel_if_unloaded, from_home, breath_days })
     }
@@ -619,12 +710,38 @@ pub fn propellant_in(stock: &Stock) -> Mass {
     by_methane.min(by_oxygen)
 }
 
+/// Сколько в запасе того, на чём летает такой двигатель.
+pub fn fuel_in(drive: Drive, stock: &Stock) -> Mass {
+    if drive.burns_water() { stock[Good::Water] } else { propellant_in(stock) }
+}
+
+/// Подбирает запас, которого хватит на расход, который сам от него зависит.
+fn settle(burn: impl Fn(Mass) -> Mass) -> Mass {
+    let mut fuel = Mass::ZERO;
+    for _ in 0..60 {
+        let next = burn(fuel);
+        if (next - fuel).as_micrograms().abs() < Mass::grams(1).as_micrograms() {
+            return next.max(fuel) + Mass::grams(1);
+        }
+        fuel = next;
+    }
+    fuel
+}
+
+/// Сколько залить, если рассчитали столько.
+fn with_reserve(drive: Drive, need: Mass) -> Mass {
+    if drive.burns_water() { need.part(100 + WATER_RESERVE, 100) } else { need }
+}
+
 /// Что модуль может выбросить со склада: всё, кроме горючего и воздуха.
 pub const BALLAST: [Good; 4] = [Good::Hydrocarbons, Good::Water, Good::Iron, Good::Nickel];
 
 /// Сколько модулю выбросить, чтобы горючего на таком складе хватило на перелёт. `None` – и так хватает
-/// или не поможет даже это.
-pub fn ballast_to_throw(hold: &Stock, parts: Mass) -> Option<Mass> {
+/// или не поможет даже это. Водяному двигателю проще долить воды, чем выбрасывать груз.
+pub fn ballast_to_throw(drive: Drive, hold: &Stock, parts: Mass) -> Option<Mass> {
+    if drive.burns_water() {
+        return None;
+    }
     let mass = MODULE_DRY + hold.total() + parts;
     let liftable = propellant_in(hold).part(1000 + BURN_PER_MILLE, BURN_PER_MILLE);
     if mass <= liftable {
@@ -637,17 +754,34 @@ pub fn ballast_to_throw(hold: &Stock, parts: Mass) -> Option<Mass> {
 }
 
 /// Сколько горючего добавить на такой склад, чтобы модулю хватило на столько перелётов подряд.
-/// С округлением вверх до 100 кг.
-pub fn fuel_to_add(hold: &Stock, parts: Mass, flights: usize) -> Mass {
-    let ready = propellant_in(hold);
-    let rest = MODULE_DRY + hold.total() + parts - ready;
-    let need = (0..flights).fold(Mass::ZERO, |left, _| left + burn_to_arrive_with(rest + left));
-    let lack = (need - ready).or_zero();
+/// С округлением вверх до 100 кг. Водяному двигателю важно расстояние, для него перелёт – это миллион километров.
+pub fn fuel_to_add(drive: Drive, hold: &Stock, parts: Mass, flights: usize) -> Mass {
+    let ready = fuel_in(drive, hold);
+    let rest = MODULE_DRY + engine_mass(drive) + hold.total() + parts - ready;
+    let need = (0..flights).fold(Mass::ZERO, |left, _| {
+        left + if drive.burns_water() {
+            settle(|water| flight(drive, ShipKind::Module, rest + left + water, USUAL_FLIGHT).burn)
+        } else {
+            burn_to_arrive_with(rest + left)
+        }
+    });
+    let lack = (with_reserve(drive, need) - ready).or_zero();
     // Килограмм – запас на округление.
     if lack.is_zero() { lack } else { Mass::kg((lack.whole_kg() / 100 + 1) * 100) }
 }
 
-/// Забирает горючее из запаса целиком или не трогает его.
+/// Забирает из запаса то, на чём летает такой двигатель, целиком или не трогает его.
+fn take_fuel(drive: Drive, stock: &mut Stock, mass: Mass) -> bool {
+    if !drive.burns_water() {
+        return take_propellant(stock, mass);
+    }
+    let enough = stock[Good::Water] >= mass;
+    if enough {
+        stock.take(Good::Water, mass);
+    }
+    enough
+}
+
 fn take_propellant(stock: &mut Stock, mass: Mass) -> bool {
     let methane = mass.part(1, PROPELLANT_PARTS);
     let oxygen = mass - methane;

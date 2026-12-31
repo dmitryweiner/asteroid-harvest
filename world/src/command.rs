@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::base::Processor;
 use crate::ceres::Purchase;
 use crate::charts::Look;
+use crate::flight::Drive;
 use crate::goods::{Good, Node, Stock};
 use crate::news::News;
 use crate::orders::{BALLAST, Destination, Order, Task};
@@ -25,6 +26,11 @@ pub enum Command {
         ship: ShipId,
     },
     Buy(Purchase),
+    /// Поставить другой двигатель кораблю, который стоит на Церере.
+    Refit {
+        ship: ShipId,
+        drive: Drive,
+    },
     /// Подать сигнал бедствия.
     CallForHelp,
     SetProcessor(Processor),
@@ -146,6 +152,10 @@ impl World {
                 self.radio(index, None)
             }
             Command::Buy(what) => self.buy(owner, what),
+            Command::Refit { ship, drive } => {
+                let index = self.own_ship(owner, ship)?;
+                self.refit(index, drive)
+            }
             Command::CallForHelp => self.call_for_help(owner),
             Command::SetProcessor(mode) => {
                 self.set_processor(owner, mode);
@@ -172,7 +182,8 @@ impl World {
                     return Err(Refusal::WrongShip);
                 }
                 let at_ceres = self.ships[index].place() == Some(Place::Ceres) && self.in_touch(index);
-                if !self.is_home(index) && !at_ceres {
+                let own_water = self.can_melt_cargo(index) && self.in_touch(index);
+                if !self.is_home(index) && !at_ceres && !own_water {
                     return Err(Refusal::NotTogether);
                 }
                 let got = self.refuel(index, mass, false);

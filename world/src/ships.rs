@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::balance::*;
 use crate::base::Base;
 use crate::charts::Search;
-use crate::flight::Leg;
+use crate::flight::{Drive, Leg};
 use crate::goods::{Parts, Stock};
 use crate::orders::Task;
 use crate::reports::Report;
@@ -47,7 +47,9 @@ pub struct Ship {
     /// Хеш серийного номера. У модуля имени нет.
     pub name: String,
     pub location: Location,
-    /// Горючее в баках комбайна. Модуль летает на том, что лежит у него на складе.
+    #[serde(default)]
+    pub drive: Drive,
+    /// Горючее в баках комбайна, а у ионного и термоядерного – вода. Модуль летает на том, что лежит у него на складе.
     pub propellant: Mass,
     /// Трюм комбайна или склад модуля.
     pub hold: Stock,
@@ -75,6 +77,7 @@ impl Ship {
             kind,
             name,
             location: Location::At(place),
+            drive: Drive::Methane,
             propellant: Mass::ZERO,
             hold: Stock::default(),
             parts: Parts::default(),
@@ -109,10 +112,11 @@ impl Ship {
     }
 
     pub fn dry_mass(&self) -> Mass {
-        match self.kind {
+        let hull = match self.kind {
             ShipKind::Harvester => HARVESTER_DRY,
             ShipKind::Module => MODULE_DRY,
-        }
+        };
+        hull + engine_mass(self.drive)
     }
 
     pub fn cargo_mass(&self) -> Mass {

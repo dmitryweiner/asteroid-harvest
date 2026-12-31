@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::balance::*;
 use crate::command::Refusal;
 use crate::dice::BILLION;
+use crate::flight::Drive;
 use crate::goods::Node;
 use crate::news::News;
 use crate::ships::{Ship, ShipId, ShipKind};
@@ -22,8 +23,8 @@ pub struct Wear {
 
 impl Wear {
     /// Вероятность сломаться с прошлой проверки, в миллиардных долях.
-    fn risk(&self, node: Node) -> i64 {
-        let life = (node_life(node) * DAY / HOUR) as i128;
+    fn risk(&self, node: Node, drive: Drive) -> i64 {
+        let life = (node_life(node, drive) * DAY / HOUR) as i128;
         let square = |time: Time| (time as i128).pow(2);
         let risk =
             (square(self.worked) - square(self.checked)) * BILLION as i128 / (life * life * square(HOUR));
@@ -57,11 +58,12 @@ impl Ship {
 impl World {
     /// Решает, не сломался ли узел с прошлой проверки.
     pub(crate) fn test_node(&mut self, index: usize, node: Node) {
+        let drive = self.ships[index].drive;
         let wear = &mut self.ships[index].nodes[node as usize];
         if wear.broken || wear.worked == wear.checked {
             return;
         }
-        let risk = wear.risk(node);
+        let risk = wear.risk(node, drive);
         wear.checked = wear.worked;
         if self.dice.happens(risk) {
             self.break_node(index, node);
@@ -125,7 +127,9 @@ impl World {
         }
         let _ = self.charge(index, target);
         let room = (HARVESTER_TANK - self.ships[target].propellant).or_zero();
-        let given = fuel.min(room).min(self.ships[index].propellant);
+        // Метан в водяной двигатель не зальёшь, и наоборот.
+        let same = self.ships[index].drive.burns_water() == self.ships[target].drive.burns_water();
+        let given = if same { fuel.min(room).min(self.ships[index].propellant) } else { Mass::ZERO };
         self.ships[index].propellant -= given;
         self.ships[target].propellant += given;
         self.report(index, News::Helped { ship: self.ships[index].id, target: ship });
@@ -141,7 +145,7 @@ mod tests {
     fn risk_grows_with_wear() {
         let risk_after = |days: i64| {
             let checked = days * DAY;
-            Wear { broken: false, worked: checked + HOUR, checked }.risk(Node::Drill)
+            Wear { broken: false, worked: checked + HOUR, checked }.risk(Node::Drill, Drive::Methane)
         };
         assert!(risk_after(1) > 0);
         assert!(risk_after(50) > 40 * risk_after(1));
@@ -156,7 +160,7 @@ mod tests {
             let mut wear = Wear::default();
             loop {
                 wear.worked += HOUR;
-                if dice.happens(wear.risk(Node::Engine)) {
+                if dice.happens(wear.risk(Node::Engine, Drive::Methane)) {
                     break;
                 }
                 wear.checked = wear.worked;

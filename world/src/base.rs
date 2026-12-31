@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::balance::*;
 use crate::charts::Watch;
 use crate::command::Refusal;
+use crate::flight::Drive;
 use crate::goods::{Good, Node, Stock};
 use crate::news::News;
 use crate::pirates::Guard;
@@ -94,8 +95,9 @@ pub fn raw_for_fuel(fuel: Mass) -> (Mass, Mass) {
 }
 
 /// Сколько горючего переработчик делает за сутки, если сырья вдоволь, а батарея полна.
-pub fn fuel_per_day() -> Mass {
-    let joules = (MODULE_PANELS - MODULE_LIVING) * crate::units::DAY;
+pub fn fuel_per_day(drive: Drive) -> Mass {
+    let reactor = if drive == Drive::Fusion { REACTOR_POWER } else { 0 };
+    let joules = (MODULE_PANELS + reactor - MODULE_LIVING) * crate::units::DAY;
     Mass::kg(joules / JOULES_PER_KG_WATER).part(80, 72)
 }
 
@@ -254,7 +256,7 @@ mod tests {
             process(&mut stock, Processor::Fuel, MODULE_PANELS - MODULE_LIVING);
         }
         let made = crate::orders::propellant_in(&stock);
-        assert!((made - fuel_per_day()).whole_kg().abs() <= 2, "{made:?}");
+        assert!((made - fuel_per_day(Drive::Methane)).whole_kg().abs() <= 2, "{made:?}");
         for _ in 0..6 * DAY {
             process(&mut stock, Processor::Fuel, MODULE_PANELS - MODULE_LIVING);
         }

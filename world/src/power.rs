@@ -1,6 +1,7 @@
 //! Ток: панели, батареи и те, кто их разряжает.
 
 use crate::balance::*;
+use crate::flight::Drive;
 use crate::goods::Node;
 use crate::news::News;
 use crate::ships::ShipKind;
@@ -15,9 +16,17 @@ impl World {
         ship.wear_out(Node::Transmitter);
         let made = match ship.kind {
             _ if !ship.works(Node::Panels) => 0,
+            // Панели ионного двигателя в полёте работают на тягу.
+            ShipKind::Harvester if ship.drive == Drive::Ion && ship.place().is_some() => {
+                HARVESTER_PANELS + ION_PANELS
+            }
             ShipKind::Harvester => HARVESTER_PANELS,
             ShipKind::Module => MODULE_PANELS,
         };
+        let reactor = ship.drive == Drive::Fusion && ship.place().is_some() && ship.works(Node::Engine);
+        let made = if reactor { made + REACTOR_POWER } else { made };
+        // Ионному двигателю модуля нужен весь ток: переработчику ничего не остаётся.
+        let thrusting = ship.kind == ShipKind::Module && ship.drive == Drive::Ion && ship.place().is_none();
         let mut spent = match ship.kind {
             ShipKind::Harvester => HARVESTER_IDLE,
             ShipKind::Module => MODULE_LIVING,
@@ -43,7 +52,7 @@ impl World {
             self.run_telescope(index);
         }
         let ship = &self.ships[index];
-        if ship.kind == ShipKind::Module && ship.has_power() {
+        if ship.kind == ShipKind::Module && ship.has_power() && !thrusting {
             // Переработчику достаётся то, что осталось от панелей. От батареи он не работает: её хватило бы на пять часов.
             let charging = (ship.battery_capacity() - ship.battery).min(MODULE_CHARGING);
             spent += self.run_processor(index, made - spent - charging);

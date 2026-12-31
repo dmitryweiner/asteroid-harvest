@@ -1,12 +1,12 @@
 //! Сигнал бедствия: сосед, который прилетает через неделю.
 
 use crate::balance::*;
-use crate::ceres::{cost_of, propellant_cents};
+use crate::ceres::{cost_of, fuel_cents};
 use crate::command::Refusal;
 use crate::flight::burn_to_arrive_with;
 use crate::goods::Good;
 use crate::news::News;
-use crate::orders::propellant_in;
+use crate::orders::fuel_in;
 use crate::ships::{Place, ShipKind};
 use crate::units::Mass;
 use crate::world::{ProspectorId, World};
@@ -29,13 +29,24 @@ impl World {
                 return Mass::ZERO;
             }
             let store = &self.ships[self.module_index(ship.owner)].hold;
-            return (SOS_HOME_PROPELLANT - ship.propellant - propellant_in(store)).or_zero();
+            let enough = if ship.drive.burns_water() { SOS_HOME_WATER } else { SOS_HOME_PROPELLANT };
+            return (enough - ship.propellant - fuel_in(ship.drive, store)).or_zero();
         }
         // Пустому долететь домой, и немного сверху, чтобы хватило и после округления.
-        let need = burn_to_arrive_with(ship.dry_mass() + ship.parts.mass()) + Mass::kg(10);
-        let lack = (need - ship.propellant).or_zero();
+        let need = if ship.drive.burns_water() {
+            self.water_home(index, Mass::ZERO)
+        } else {
+            burn_to_arrive_with(ship.dry_mass() + ship.parts.mass()) + Mass::kg(10)
+        };
+        // Воду из трюма комбайн зальёт в баки сам.
+        let water = if ship.drive.burns_water() { ship.hold[Good::Water] } else { Mass::ZERO };
+        let lack = (need - ship.propellant - water).or_zero();
         let money = self.prospectors[ship.owner.0 as usize].money;
-        if place == Place::Ceres && cost_of(lack, propellant_cents()) <= money { Mass::ZERO } else { lack }
+        if place == Place::Ceres && cost_of(lack, fuel_cents(ship.drive)) <= money {
+            Mass::ZERO
+        } else {
+            lack
+        }
     }
 
     /// Кому сосед поможет горючим. О молчащих комбайнах он не знает.

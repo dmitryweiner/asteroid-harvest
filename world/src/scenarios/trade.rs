@@ -49,8 +49,8 @@ fn purchase_waits_on_ceres_until_someone_takes_it() {
 fn nobody_sells_on_credit() {
     let mut world = world();
     assert_eq!(world.execute(ME, Command::Buy(Purchase::Harvester)), Err(Refusal::NoMoney));
-    let water = Purchase::Good(Good::Water, Mass::tons(1));
-    assert_eq!(world.execute(ME, Command::Buy(water)), Err(Refusal::NotForSale));
+    let nickel = Purchase::Good(Good::Nickel, Mass::tons(1));
+    assert_eq!(world.execute(ME, Command::Buy(nickel)), Err(Refusal::NotForSale));
     assert_eq!(world.prospectors[0].money, FIRST_MONEY);
 }
 

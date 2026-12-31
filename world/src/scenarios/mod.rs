@@ -1,5 +1,6 @@
 //! Сценарии: несколько правил сразу, как в настоящей игре.
 
+mod engines;
 mod help;
 mod knowledge;
 mod living;
