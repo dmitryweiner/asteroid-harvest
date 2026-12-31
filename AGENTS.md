@@ -70,6 +70,8 @@
 - `scripts/pty_check.py` – запускает игру в псевдотерминале, нажимает клавиши и проверяет, что терминал не испорчен.
   С `--save файл` начинает с копии сохранения.
 - `scripts/check.sh` – формат, clippy и тесты.
+- `scripts/screenshots.sh [имя…]` – переснимает картинки для README и `docs/GUIDE.md`, все – за две с половиной минуты.
+  Нужны Mac и vhs. Запускать, когда изменился вид пульта.
 - `scripts/package.sh система` – сборка релиза для одной системы, `scripts/version.sh` – её версия. Их запускает
   `.github/workflows/release.yml`.
 - `cargo run --release -p asteroid-harvest-world --example balance [миров] [суток]` – сколько бот зарабатывает на каждом
