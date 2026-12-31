@@ -100,3 +100,94 @@ fn repeated_task_stops_when_the_fuel_runs_out() {
     // Последний кислород комбайн без спроса не забрал.
     assert!(world.ships[MODULE].hold[Good::Oxygen] >= Mass::kg(50));
 }
+
+/// На Церере ждут 20 т метана, 5 т железа, два бура и передатчик.
+fn with_warehouse() -> World {
+    let mut world = world();
+    fill_store(&mut world);
+    let warehouse = &mut world.prospectors[0].warehouse;
+    warehouse.goods[Good::Methane] = Mass::tons(20);
+    warehouse.goods[Good::Iron] = Mass::tons(5);
+    for node in [Node::Drill, Node::Drill, Node::Transmitter] {
+        warehouse.parts.add(node);
+    }
+    world
+}
+
+/// Метан, 2 т, и один бур.
+fn little() -> Warehouse {
+    let mut pick = Warehouse::default();
+    pick.goods[Good::Methane] = Mass::tons(2);
+    pick.parts.add(Node::Drill);
+    pick
+}
+
+#[test]
+fn harvester_brings_only_what_was_picked() {
+    let mut world = with_warehouse();
+    let ship = world.ships[YOLO].id;
+    let all = world.estimate(ME, ship, &Order::Collect).unwrap();
+    let some = world.estimate(ME, ship, &Order::CollectSome(little())).unwrap();
+    assert!(some.duration == all.duration);
+
+    order(&mut world, YOLO, Order::CollectSome(little()), false);
+    let events = run_until(&mut world, 30, |news| matches!(news, News::Unloaded { .. }));
+    let cargo = events.iter().find_map(|event| match &event.news {
+        News::Unloaded { cargo, .. } => Some(cargo.clone()),
+        _ => None,
+    });
+    let cargo = cargo.unwrap();
+    assert_eq!((cargo[Good::Methane], cargo.total()), (Mass::tons(2), Mass::tons(2)));
+    assert_eq!(world.ships[MODULE].parts.count(Node::Drill), 1);
+    let left = &world.prospectors[0].warehouse;
+    assert_eq!((left.goods[Good::Methane], left.goods[Good::Iron]), (Mass::tons(18), Mass::tons(5)));
+    assert_eq!((left.parts.count(Node::Drill), left.parts.count(Node::Transmitter)), (1, 1));
+}
+
+#[test]
+fn picked_cargo_that_is_gone_is_not_loaded() {
+    let mut world = with_warehouse();
+    let mut pick = Warehouse::default();
+    pick.goods[Good::Oxygen] = Mass::tons(1);
+    world.ships[YOLO].location = Location::At(Place::Ceres);
+    order(&mut world, YOLO, Order::CollectSome(pick), false);
+    run_until(&mut world, 1, |news| matches!(news, News::Failed { why: Failure::NothingToLoad, .. }));
+}
+
+#[test]
+fn module_picks_cargo_at_the_dock() {
+    let mut world = with_warehouse();
+    assert_eq!(world.execute(ME, Command::PickSome(little())), Err(Refusal::NotOnCeres));
+    world.ships[MODULE].location = Location::At(Place::Ceres);
+    let before = world.ships[MODULE].hold[Good::Methane];
+    world.execute(ME, Command::PickSome(little())).unwrap();
+    assert_eq!(world.ships[MODULE].hold[Good::Methane] - before, Mass::tons(2));
+    assert_eq!(world.ships[MODULE].parts.total(), 1);
+    assert_eq!(world.execute(ME, Command::PickSome(Warehouse::default())), Err(Refusal::Nothing));
+}
+
+#[test]
+fn fuel_goes_back_to_the_store_without_loss() {
+    for drive in [Drive::Methane, Drive::Ion] {
+        let mut world = world();
+        world.ships[YOLO].drive = drive;
+        world.ships[MODULE].hold[Good::Water] = Mass::tons(30);
+        let before = world.ships[MODULE].hold.clone();
+        let ship = world.ships[YOLO].id;
+        let drain = |mass| Command::Drain { ship, mass };
+        assert_eq!(world.execute(ME, drain(Mass::tons(1))), Err(Refusal::Nothing));
+        world.execute(ME, Command::Refuel { ship, mass: Mass::tons(20) }).unwrap();
+        world.execute(ME, drain(Mass::tons(5))).unwrap();
+        assert_eq!(world.ships[YOLO].propellant, Mass::tons(15));
+        world.execute(ME, drain(Mass::tons(50))).unwrap();
+        assert!(world.ships[YOLO].propellant.is_zero());
+        assert_eq!(world.ships[MODULE].hold, before);
+        assert!(world.take_events().iter().any(|event| matches!(event.news, News::Drained { .. })));
+
+        let module = world.ships[MODULE].id;
+        let wrong = Command::Drain { ship: module, mass: Mass::tons(1) };
+        assert_eq!(world.execute(ME, wrong), Err(Refusal::WrongShip));
+        world.ships[YOLO].location = Location::At(Place::Ceres);
+        assert_eq!(world.execute(ME, drain(Mass::tons(1))), Err(Refusal::NotTogether));
+    }
+}

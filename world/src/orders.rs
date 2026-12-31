@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::balance::*;
 use crate::base::breath_days;
-use crate::ceres::{cost_of, fuel_cents};
+use crate::ceres::{Warehouse, cost_of, fuel_cents};
 use crate::flight::{Drive, Flight, Leg, burn_to_arrive_with, flight, intercept};
 use crate::goods::{Good, Node, Stock};
 use crate::news::{Failure, News};
@@ -58,6 +58,8 @@ pub enum Order {
     },
     /// Привезти с Цереры то, что куплено.
     Collect,
+    /// Привезти из этого только то, что выбрано.
+    CollectSome(Warehouse),
     /// Выручить застрявшего: взять дома запчасть, слетать, починить, зарядить, отдать горючее и вернуться.
     Rescue {
         ship: ShipId,
@@ -78,6 +80,14 @@ enum Step {
 }
 
 impl Order {
+    /// Что выбрано из заказа на Церере. `None` – брать всё.
+    fn pick(&self) -> Option<&Warehouse> {
+        match self {
+            Order::CollectSome(pick) => Some(pick),
+            _ => None,
+        }
+    }
+
     fn step(&self, number: usize) -> Option<Step> {
         let steps: [Option<Step>; 5] = match *self {
             Order::Fly { to } => [Some(Step::Go(to)), None, None, None, None],
@@ -95,7 +105,7 @@ impl Order {
                 Some(Step::Unload),
                 None,
             ],
-            Order::Collect => [
+            Order::Collect | Order::CollectSome(_) => [
                 Some(Step::Go(Destination::Ceres)),
                 Some(Step::LoadPurchases),
                 Some(Step::Go(Destination::Home)),
@@ -263,7 +273,8 @@ impl World {
                 Progress::Finished
             }
             Step::LoadPurchases => {
-                if !self.load_purchases(index) {
+                let pick = self.ships[index].task.as_ref().and_then(|task| task.order.pick().cloned());
+                if !self.load_purchases(index, pick.as_ref()) {
                     return Progress::Failed(Failure::NothingToLoad);
                 }
                 self.report(index, News::Loaded { ship: id });
@@ -633,7 +644,9 @@ impl World {
                 }
                 Step::Load { amount, .. } => cargo += amount.min(room),
                 Step::LoadPurchases => {
-                    cargo += self.prospectors[ship.owner.0 as usize].warehouse.mass().min(room);
+                    let ready = &self.prospectors[ship.owner.0 as usize].warehouse;
+                    let mass = task.order.pick().map_or(ready.mass(), |pick| ready.common(pick).mass());
+                    cargo += mass.min(room);
                 }
                 Step::Unload => cargo = Mass::ZERO,
                 Step::TakePart(part) => cargo += part.map_or(Mass::ZERO, |_| PART_MASS),
@@ -768,6 +781,17 @@ pub fn fuel_to_add(drive: Drive, hold: &Stock, parts: Mass, flights: usize) -> M
     let lack = (with_reserve(drive, need) - ready).or_zero();
     // Килограмм – запас на округление.
     if lack.is_zero() { lack } else { Mass::kg((lack.whole_kg() / 100 + 1) * 100) }
+}
+
+/// Возвращает в запас то, что было в баках.
+pub(crate) fn pour_back(drive: Drive, stock: &mut Stock, mass: Mass) {
+    if drive.burns_water() {
+        stock[Good::Water] += mass;
+    } else {
+        let methane = mass.part(1, PROPELLANT_PARTS);
+        stock[Good::Methane] += methane;
+        stock[Good::Oxygen] += mass - methane;
+    }
 }
 
 /// Забирает из запаса то, на чём летает такой двигатель, целиком или не трогает его.

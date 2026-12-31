@@ -3,12 +3,12 @@
 use serde::{Deserialize, Serialize};
 
 use crate::base::Processor;
-use crate::ceres::Purchase;
+use crate::ceres::{Purchase, Warehouse};
 use crate::charts::Look;
 use crate::flight::Drive;
 use crate::goods::{Good, Node, Stock};
 use crate::news::News;
-use crate::orders::{BALLAST, Destination, Order, Task};
+use crate::orders::{BALLAST, Destination, Order, Task, pour_back};
 use crate::pirates::{Defence, Guard};
 use crate::ships::{Place, ShipId, ShipKind};
 use crate::units::Mass;
@@ -53,6 +53,11 @@ pub enum Command {
         ship: ShipId,
         mass: Mass,
     },
+    /// Слить топливо из баков комбайна обратно на склад модуля, если комбайн дома.
+    Drain {
+        ship: ShipId,
+        mass: Mass,
+    },
     /// Поделиться зарядом с кораблём, который стоит рядом.
     Charge {
         from: ShipId,
@@ -82,6 +87,8 @@ pub enum Command {
     },
     /// Забрать заказ самому, если модуль на Церере.
     PickUp,
+    /// Забрать из заказа только это.
+    PickSome(Warehouse),
     /// Купить столько готового горючего прямо на склад, если модуль на Церере.
     FuelUp {
         mass: Mass,
@@ -189,6 +196,23 @@ impl World {
                 let got = self.refuel(index, mass, false);
                 if got.is_zero() { Err(Refusal::Nothing) } else { Ok(()) }
             }
+            Command::Drain { ship, mass } => {
+                let index = self.own_ship(owner, ship)?;
+                if self.ships[index].kind == ShipKind::Module {
+                    return Err(Refusal::WrongShip);
+                }
+                if !self.is_home(index) {
+                    return Err(Refusal::NotTogether);
+                }
+                let mass = mass.min(self.ships[index].propellant);
+                if mass.is_zero() {
+                    return Err(Refusal::Nothing);
+                }
+                self.ships[index].propellant -= mass;
+                pour_back(self.ships[index].drive, &mut self.ships[home].hold, mass);
+                self.report(index, News::Drained { ship, mass });
+                Ok(())
+            }
             Command::Charge { from, to } => {
                 let (from, to) = (self.own_ship(owner, from)?, self.own_ship(owner, to)?);
                 if !self.in_touch(from) {
@@ -252,11 +276,12 @@ impl World {
                 }
                 self.fuel_up(owner, home, mass)
             }
-            Command::PickUp => {
+            Command::PickUp | Command::PickSome(_) => {
+                let pick = if let Command::PickSome(pick) = &command { Some(pick) } else { None };
                 if self.ships[home].place() != Some(Place::Ceres) {
                     return Err(Refusal::NotOnCeres);
                 }
-                if self.load_purchases(home) { Ok(()) } else { Err(Refusal::Nothing) }
+                if self.load_purchases(home, pick) { Ok(()) } else { Err(Refusal::Nothing) }
             }
         }
     }

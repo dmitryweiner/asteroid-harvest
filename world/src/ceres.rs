@@ -7,7 +7,7 @@ use crate::command::Refusal;
 use crate::flight::Drive;
 use crate::goods::{Good, Node, Parts, Stock};
 use crate::news::News;
-use crate::orders::{Destination, Order, Task};
+use crate::orders::{Destination, Order, Task, pour_back};
 use crate::ships::{Place, ShipKind};
 use crate::units::Mass;
 use crate::world::{ProspectorId, World};
@@ -48,6 +48,20 @@ impl Warehouse {
 
     pub fn mass(&self) -> Mass {
         self.goods.total() + self.parts.mass()
+    }
+
+    /// Что из выбранного здесь действительно лежит.
+    pub fn common(&self, pick: &Warehouse) -> Warehouse {
+        let mut found = Warehouse::default();
+        for good in Good::ALL {
+            found.goods[good] = self.goods[good].min(pick.goods[good]);
+        }
+        for node in Node::ALL {
+            for _ in 0..self.parts.count(node).min(pick.parts.count(node)) {
+                found.parts.add(node);
+            }
+        }
+        found
     }
 }
 
@@ -175,30 +189,24 @@ impl World {
             return Err(Refusal::NoMoney);
         }
         who.money -= paid;
-        let hold = &mut self.ships[home].hold;
-        if drive.burns_water() {
-            hold[Good::Water] += mass;
-        } else {
-            let methane = mass.part(1, PROPELLANT_PARTS);
-            hold[Good::Methane] += methane;
-            hold[Good::Oxygen] += mass - methane;
-        }
+        pour_back(drive, &mut self.ships[home].hold, mass);
         self.tell(owner, News::Refueled { ship: self.ships[home].id, mass, paid });
         Ok(())
     }
 
-    /// Грузит оплаченное, сколько поместится. Возвращает, взяли ли хоть что-нибудь.
-    pub(crate) fn load_purchases(&mut self, index: usize) -> bool {
+    /// Грузит оплаченное, сколько поместится, а с `pick` – только выбранное. Возвращает, взяли ли хоть что-нибудь.
+    pub(crate) fn load_purchases(&mut self, index: usize, pick: Option<&Warehouse>) -> bool {
         let ship = &mut self.ships[index];
         let warehouse = &mut self.prospectors[ship.owner.0 as usize].warehouse;
+        let mut wanted = pick.map_or_else(|| warehouse.clone(), |pick| warehouse.common(pick));
         let before = ship.cargo_mass();
         for node in Node::ALL {
-            while ship.room() >= PART_MASS && warehouse.parts.take(node) {
+            while ship.room() >= PART_MASS && wanted.parts.take(node) && warehouse.parts.take(node) {
                 ship.parts.add(node);
             }
         }
         for good in Good::ALL {
-            let room = ship.room();
+            let room = ship.room().min(wanted.goods[good]);
             ship.hold[good] += warehouse.goods.take(good, room);
         }
         ship.cargo_mass() > before

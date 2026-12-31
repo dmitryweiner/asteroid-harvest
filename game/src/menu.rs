@@ -10,7 +10,7 @@ use world::{BALLAST, Drive, after_processing, ballast_to_throw, fuel_cents, fuel
 use world::{
     Body, Command, DAY, Defence, Depot, Destination, Good, Guard, Location, Look, Mass, Node, Order, Place,
     Point, Processor, Purchase, RaidPhase, RaidView, RockId, RockKind, RockView, ShipId, ShipKind, ShipView,
-    View, fuel_from_raw, fuel_per_day, propellant_in, raw_for_fuel,
+    View, Warehouse, fuel_from_raw, fuel_per_day, propellant_in, raw_for_fuel,
 };
 
 use crate::format::*;
@@ -37,6 +37,11 @@ pub enum Page {
     Fly(ShipId),
     FlyRock(ShipId),
     Refuel(ShipId),
+    /// Слить топливо обратно на склад.
+    Drain(ShipId),
+    /// Что забрать с Цереры: корабль и то, что уже выбрано.
+    Collect(ShipId, Warehouse),
+    CollectAmount(ShipId, Warehouse, Good),
     /// Поставить другой двигатель. Только на Церере.
     Refit(ShipId),
     Repair(ShipId),
@@ -67,6 +72,10 @@ pub enum Page {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Choice {
     Open(Page),
+    /// Заменить открытую страницу, например отметить в ней строку.
+    Turn(Page),
+    /// Закрыть страницу и заменить ту, что под ней.
+    Return(Page),
     /// Выполнить и закрыть меню.
     Do(Command),
     /// Выполнить и остаться.
@@ -269,6 +278,9 @@ pub fn build(page: &Page, game: &Game, settings: &Settings) -> Menu {
             menu
         }
         Page::Refuel(ship) => with_ship(view, *ship, |ship| refuel_page(view, ship)),
+        Page::Drain(ship) => with_ship(view, *ship, drain_page),
+        Page::Collect(ship, pick) => with_ship(view, *ship, |ship| collect_page(view, ship, pick)),
+        Page::CollectAmount(ship, pick, what) => collect_amount(view, *ship, pick, *what),
         Page::Refit(ship) => with_ship(view, *ship, |ship| refit_page(view, ship)),
         Page::Repair(ship) => with_ship(view, *ship, |ship| repair_page(view, ship)),
         Page::Charge(from) => {
@@ -454,6 +466,7 @@ fn describe(order: &Order) -> String {
         }
         Order::Haul { good: what, amount: load } => format!("отвезти на Цереру {}", amount(*what, *load)),
         Order::Collect => "забрать заказ с Цереры".into(),
+        Order::CollectSome(pick) => format!("забрать с Цереры {}", picked(pick)),
         Order::Rescue { .. } => "выручить застрявшего".into(),
     }
 }
@@ -491,12 +504,16 @@ fn ship_page(view: &View, one: &ShipView) -> Menu {
         ));
         menu.open("Добывать…", Page::MineRock(id));
         menu.open("Отвезти со склада на Цереру…", Page::HaulGood(id));
-        menu.open("Забрать заказ с Цереры", Page::Confirm(id, Order::Collect, false));
+        menu.open("Забрать заказ с Цереры…", Page::Collect(id, Warehouse::default()));
         menu.open("Выручить другой комбайн…", Page::RescueWhom(id));
     }
     menu.open("Лететь…", Page::Fly(id));
     if one.kind == ShipKind::Harvester {
         menu.open("Заправить…", Page::Refuel(id));
+    }
+    if one.kind == ShipKind::Harvester && one.home && report.propellant >= Mass::kg(1) {
+        let what = if one.drive.burns_water() { "воду" } else { "горючее" };
+        menu.open(format!("Слить {what} на склад…"), Page::Drain(id));
     }
     if one.in_touch && report.location == Location::At(Place::Ceres) {
         menu.open("Сменить двигатель…", Page::Refit(id));
@@ -575,6 +592,107 @@ fn refuel_page(view: &View, one: &ShipView) -> Menu {
         }
         menu.add(label, Choice::Do(Command::Refuel { ship: one.id, mass: load }));
     }
+    menu
+}
+
+fn drain_page(one: &ShipView) -> Menu {
+    let mut menu = Menu::new(format!("Слить на склад: {}", ship(one)));
+    let all = one.report.propellant;
+    menu.say(format!("В баках {} {}. Всё вернётся на склад модуля.", mass(all), fuel_of(one.drive)));
+    menu.say("Перед вылетом комбайн снова дольёт, сколько нужно на приказ.");
+    menu.add("Всё", Choice::Do(Command::Drain { ship: one.id, mass: all }));
+    for load in LOADS.map(Mass::tons).into_iter().filter(|load| *load < all) {
+        menu.add(mass(load), Choice::Do(Command::Drain { ship: one.id, mass: load }));
+    }
+    menu
+}
+
+/// Выбранное словами: «2 т метана, бур, передатчик ×2».
+fn picked(pick: &Warehouse) -> String {
+    let goods = pick.goods.iter().map(|(good, mass)| amount(good, mass));
+    let parts = Node::ALL.into_iter().filter_map(|part| match pick.parts.count(part) {
+        0 => None,
+        1 => Some(node(part).to_string()),
+        count => Some(format!("{} ×{count}", node(part))),
+    });
+    goods.chain(parts).collect::<Vec<_>>().join(", ")
+}
+
+/// Что забрать с Цереры. Выбор хранится в самой странице.
+fn collect_page(view: &View, one: &ShipView, pick: &Warehouse) -> Menu {
+    let module = one.kind == ShipKind::Module;
+    let mut menu = Menu::new("Что забрать с Цереры");
+    let ready = &view.warehouse;
+    // Пока выбирали, другой комбайн мог что-то увезти.
+    let pick = ready.common(pick);
+    let room = (HARVESTER_HOLD - one.report.hold.total() - one.report.parts.mass()).or_zero();
+    if ready.is_empty() {
+        menu.say("Сейчас на складе Цереры для вас ничего нет.");
+    } else if module {
+        menu.say(format!("Ваш заказ весит {}. Модуль тратит топливо на каждую тонну.", mass(ready.mass())));
+    } else {
+        menu.say(format!("Ваш заказ весит {}, в трюм войдёт {}.", mass(ready.mass()), mass(room)));
+    }
+    if !module && pick.mass() > room {
+        menu.say(format!("Выбрано {}: всё не поместится, запчасти погрузит первыми.", mass(pick.mass())));
+    }
+    if module {
+        menu.add("Всё", Choice::Do(Command::PickUp));
+    } else {
+        let all = Page::Confirm(one.id, Order::Collect, false);
+        menu.open("Всё, что поместится, и то, что купите по дороге", all);
+    }
+    let mark = |chosen| if chosen { "●" } else { "○" };
+    for (what, all) in ready.goods.iter() {
+        let chosen = pick.goods[what];
+        let label =
+            format!("{} {:<18}{:>7} из {}", mark(!chosen.is_zero()), good(what), mass(chosen), mass(all));
+        menu.open(label, Page::CollectAmount(one.id, pick.clone(), what));
+    }
+    for part in Node::ALL {
+        let (chosen, all) = (pick.parts.count(part), ready.parts.count(part));
+        if all == 0 {
+            continue;
+        }
+        // Каждое нажатие добавляет одну, а после последней снова ноль.
+        let mut next = Warehouse { goods: pick.goods.clone(), ..Warehouse::default() };
+        for other in Node::ALL {
+            let count = if other == part { (chosen + 1) % (all + 1) } else { pick.parts.count(other) };
+            (0..count).for_each(|_| next.parts.add(other));
+        }
+        let label = format!("{} {:<18}{chosen:>7} из {all}", mark(chosen > 0), node(part));
+        menu.add(label, Choice::Turn(Page::Collect(one.id, next)));
+    }
+    if ready.is_empty() {
+        return menu;
+    }
+    if pick.is_empty() {
+        menu.add("Забрать выбранное", Choice::Explain("Сначала отметьте, что забрать".into()));
+    } else {
+        let label = format!("Забрать выбранное, {}", mass(pick.mass()));
+        if module {
+            menu.add(label, Choice::Do(Command::PickSome(pick)));
+        } else {
+            menu.open(label, Page::Confirm(one.id, Order::CollectSome(pick), false));
+        }
+    }
+    menu
+}
+
+fn collect_amount(view: &View, ship: ShipId, pick: &Warehouse, what: Good) -> Menu {
+    let all = view.warehouse.goods[what];
+    let mut menu = Menu::new(format!("Сколько {} забрать", genitive(what)));
+    menu.say(format!("На складе Цереры {}.", mass(all)));
+    let mut add = |label: String, load: Mass| {
+        let mut pick = pick.clone();
+        pick.goods[what] = load;
+        menu.add(label, Choice::Return(Page::Collect(ship, pick)));
+    };
+    add("Всё".into(), all);
+    for load in LOADS.map(Mass::tons).into_iter().filter(|load| *load < all) {
+        add(mass(load), load);
+    }
+    add("Нисколько".into(), Mass::ZERO);
     menu
 }
 
@@ -998,7 +1116,7 @@ fn module_page(view: &View) -> Menu {
         menu.open(FUEL_UP, Page::FuelUp);
         menu.head(Section::new("Церера", ("модуль у причала".into(), Color::Green)));
         menu.open("Продать со склада…", Page::SellGood);
-        menu.add("Забрать заказ", Choice::Do(Command::PickUp));
+        menu.open("Забрать заказ…", Page::Collect(module.id, Warehouse::default()));
         menu.open("Сменить двигатель…", Page::Refit(module.id));
     }
     menu.open("Починить модуль…", Page::Repair(module.id));

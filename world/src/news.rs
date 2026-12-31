@@ -57,6 +57,11 @@ pub enum News {
         mass: Mass,
         paid: i64,
     },
+    /// Топливо слили обратно на склад.
+    Drained {
+        ship: ShipId,
+        mass: Mass,
+    },
     LowReturnFuel {
         ship: ShipId,
     },

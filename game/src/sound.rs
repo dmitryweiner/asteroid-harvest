@@ -63,6 +63,7 @@ impl Cue {
             News::Departed { .. } => Cue::Launch,
             News::Arrived { .. } => Cue::Landing,
             News::Refueled { .. }
+            | News::Drained { .. }
             | News::Loaded { .. }
             | News::Unloaded { .. }
             | News::Dumped { .. }

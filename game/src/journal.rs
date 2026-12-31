@@ -366,6 +366,9 @@ fn phrase(view: &View, time: Time, news: &News) -> (String, String, Tone) {
         News::Refueled { ship, mass: fuel, paid } => {
             (from(*ship), format!("Заправил {} за {}", mass(*fuel), money(*paid)), Calm)
         }
+        News::Drained { ship, mass: fuel } => {
+            (from(*ship), format!("Слил на склад {} {}", mass(*fuel), fuel_of(drive(*ship))), Calm)
+        }
         News::LowReturnFuel { ship } => {
             let what = fuel_of(drive(*ship));
             (from(*ship), format!("На обратный путь {what} не хватит. Просто чтобы вы знали"), Bad)
