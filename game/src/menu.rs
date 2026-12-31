@@ -3,13 +3,14 @@
 use ratatui::style::Color;
 use world::balance::{
     CAST_IRON, CAST_SLUGS, CAST_TIME, HARVESTER_HOLD, LASER_ENERGY, LASER_RANGE, PENSION, PRINT_COST,
-    PRINT_TIME, SLUG_RANGE, SOS_BREATH_DAYS, SOS_COST, SOS_WAIT, SPECTRUM_RANGE, SURVEY_RANGE, price,
+    PRINT_TIME, SLUG_RANGE, SOS_BREATH_DAYS, SOS_COST, SOS_WAIT, SPECTRUM_RANGE, SURVEY_RANGE, engine_price,
+    price,
 };
-use world::{BALLAST, after_processing, ballast_to_throw, fuel_to_add, propellant_cents};
+use world::{BALLAST, Drive, after_processing, ballast_to_throw, fuel_cents, fuel_in, fuel_to_add};
 use world::{
     Body, Command, DAY, Defence, Depot, Destination, Good, Guard, Location, Look, Mass, Node, Order, Place,
     Point, Processor, Purchase, RaidPhase, RaidView, RockId, RockKind, RockView, ShipId, ShipKind, ShipView,
-    Stock, View, fuel_from_raw, fuel_per_day, propellant_in, raw_for_fuel,
+    View, fuel_from_raw, fuel_per_day, propellant_in, raw_for_fuel,
 };
 
 use crate::format::*;
@@ -36,6 +37,8 @@ pub enum Page {
     Fly(ShipId),
     FlyRock(ShipId),
     Refuel(ShipId),
+    /// Поставить другой двигатель. Только на Церере.
+    Refit(ShipId),
     Repair(ShipId),
     Charge(ShipId),
     Confirm(ShipId, Order, bool),
@@ -233,9 +236,22 @@ pub fn build(page: &Page, game: &Game, settings: &Settings) -> Menu {
             menu
         }
         Page::RescueFuel(ship, target, part) => {
-            let mut menu = Menu::new("Сколько горючего ему отвезти");
-            menu.say("Пустому комбайну на перелёт нужно около 6 т, с 20 т груза – около 20 т.");
-            for tons in [0, 6, 10, 20] {
+            let drive = |id: &ShipId| view.ship(*id).map_or(Drive::Methane, |one| one.drive);
+            let (own, his) = (drive(ship), drive(target));
+            let mut menu = Menu::new(format!("Сколько {} ему отвезти", fuel_of(his)));
+            let loads: &[i64] = if own.burns_water() != his.burns_water() {
+                menu.say(
+                    "Двигатели у них разные, поделиться топливом не получится. Починить и зарядить можно.",
+                );
+                &[0]
+            } else if his.burns_water() {
+                menu.say("Ионному на миллион километров хватит тонны, термоядерному с грузом – 7 т.");
+                &[0, 1, 2, 7]
+            } else {
+                menu.say("Пустому комбайну на перелёт нужно около 6 т, с 20 т груза – около 20 т.");
+                &[0, 6, 10, 20]
+            };
+            for tons in loads.iter().copied() {
                 let order = Order::Rescue { ship: *target, part: *part, fuel: Mass::tons(tons) };
                 let label = if tons == 0 { "Нисколько".into() } else { format!("{tons} т") };
                 menu.open(label, Page::Confirm(*ship, order, false));
@@ -253,6 +269,7 @@ pub fn build(page: &Page, game: &Game, settings: &Settings) -> Menu {
             menu
         }
         Page::Refuel(ship) => with_ship(view, *ship, |ship| refuel_page(view, ship)),
+        Page::Refit(ship) => with_ship(view, *ship, |ship| refit_page(view, ship)),
         Page::Repair(ship) => with_ship(view, *ship, |ship| repair_page(view, ship)),
         Page::Charge(from) => {
             let mut menu = Menu::new("Кому отдать половину заряда");
@@ -465,7 +482,13 @@ fn ship_page(view: &View, one: &ShipView) -> Menu {
     }
     let id = one.id;
     if one.kind == ShipKind::Harvester {
-        menu.say(format!("Горючего {}, в трюме {}.", mass(report.propellant), cargo(one)));
+        let fuel = capitalize(fuel_of(one.drive));
+        menu.say(format!(
+            "{fuel} в баках {}, в трюме {}. Двигатель {}.",
+            mass(report.propellant),
+            cargo(one),
+            engine(one.drive)
+        ));
         menu.open("Добывать…", Page::MineRock(id));
         menu.open("Отвезти со склада на Цереру…", Page::HaulGood(id));
         menu.open("Забрать заказ с Цереры", Page::Confirm(id, Order::Collect, false));
@@ -474,6 +497,9 @@ fn ship_page(view: &View, one: &ShipView) -> Menu {
     menu.open("Лететь…", Page::Fly(id));
     if one.kind == ShipKind::Harvester {
         menu.open("Заправить…", Page::Refuel(id));
+    }
+    if one.in_touch && report.location == Location::At(Place::Ceres) {
+        menu.open("Сменить двигатель…", Page::Refit(id));
     }
     if one.kind == ShipKind::Harvester && one.home && !report.hold.is_empty() {
         menu.add("Выгрузить на склад", Choice::Do(Command::Unload { ship: id }));
@@ -521,8 +547,16 @@ fn fly_page(view: &View, one: &ShipView) -> Menu {
 fn refuel_page(view: &View, one: &ShipView) -> Menu {
     let mut menu = Menu::new(format!("Заправить {}", ship(one)));
     let hold = &view.module().report.hold;
+    let water = one.drive.burns_water();
     menu.say(format!("В баках {}.", mass(one.report.propellant)));
-    if one.home {
+    if water {
+        menu.say(format!("Двигатель {}, заливать надо воду.", engine(one.drive)));
+        if one.home {
+            menu.say(format!("На складе {}.", amount(Good::Water, hold[Good::Water])));
+        } else {
+            menu.say("Вдали от дома комбайн возьмёт воду из своего трюма.");
+        }
+    } else if one.home {
         menu.say(format!(
             "На складе {} и {}.",
             amount(Good::Methane, hold[Good::Methane]),
@@ -531,14 +565,43 @@ fn refuel_page(view: &View, one: &ShipView) -> Menu {
         menu.say("Прошу прощения, а сколько вы ещё собираетесь дышать?");
     }
     menu.say("Перед вылетом комбайн и сам доливает, сколько нужно на приказ.");
-    for tons in [1, 5, 10, 20, 50] {
+    let loads = if water { [1, 2, 5, 10, 50] } else { [1, 5, 10, 20, 50] };
+    for tons in loads {
         let load = Mass::tons(tons);
         let mut label = if tons == 50 { "До полного".to_string() } else { format!("{tons} т") };
-        if one.home {
+        if one.home && !water {
             let oxygen = hold[Good::Oxygen] - load.part(4, 5).min(hold[Good::Methane].part(4, 1));
             label = format!("{label:<11} дышать останется {}", days(world::breath_days(oxygen.or_zero())));
         }
         menu.add(label, Choice::Do(Command::Refuel { ship: one.id, mass: load }));
+    }
+    menu
+}
+
+/// Чем хорош и чем плох каждый двигатель.
+fn engine_words(drive: Drive) -> &'static str {
+    match drive {
+        Drive::Methane => "миллион км за 12 сут, нужны метан и кислород",
+        Drive::Ion => "втрое-впятеро дольше, зато хватает тонны воды",
+        Drive::Fusion => "миллион км за 3–5 сут на воде, ещё и ток",
+    }
+}
+
+fn refit_page(view: &View, one: &ShipView) -> Menu {
+    let mut menu = Menu::new(format!("{}: двигатель", ship(one)));
+    menu.say(format!("Сейчас {}. У вас {}.", engine(one.drive), money(view.money)));
+    menu.say(
+        "Старый двигатель останется на Церере, а то, что в баках, она купит, если новому это не подходит.",
+    );
+    menu.say("Ионный выгоден, когда комбайнов много и переработчик не успевает делать горючее на всех.");
+    for drive in Drive::ALL.into_iter().filter(|drive| *drive != one.drive) {
+        let label = format!(
+            "{:<13}{:>12}  {}",
+            capitalize(engine(drive)),
+            money(engine_price(drive)),
+            engine_words(drive)
+        );
+        menu.add(label, Choice::Do(Command::Refit { ship: one.id, drive }));
     }
     menu
 }
@@ -571,6 +634,14 @@ fn confirm(game: &Game, view: &View, id: ShipId, order: &Order, repeat: bool) ->
     let mut menu =
         Menu::new(format!("Приказ для {}", if one.kind == ShipKind::Module { "модуля" } else { ship(one) }));
     menu.say(format!("{}{}.", capitalize(&describe(order)), if repeat { ", и так по кругу" } else { "" }));
+    // Медленному кораблю важно, каким каталог станет к прилёту.
+    let to_rock = match order {
+        Order::Mine { rock, .. } => Order::Fly { to: Destination::Rock(*rock) },
+        other => other.clone(),
+    };
+    let slow = one.drive == Drive::Ion;
+    let there = game.world.estimate(ME, id, &to_rock).filter(|_| slow);
+    let flight_time = there.map_or(0, |estimate| estimate.duration);
     match game.world.estimate(ME, id, order) {
         None => menu.say("Корабль не отвечает. Приказ отправим, а услышит ли он, неизвестно."),
         Some(estimate) => {
@@ -593,7 +664,7 @@ fn confirm(game: &Game, view: &View, id: ShipId, order: &Order, repeat: bool) ->
     }
     if let Order::Mine { rock: id, .. } | Order::Fly { to: Destination::Rock(id) } = order
         && let Some(rock) = view.rock(*id)
-        && rock.radius >= world::balance::SEARCH_LIMIT
+        && rock.chart.radius(view.time + flight_time) >= world::balance::SEARCH_LIMIT
     {
         menu.say("Данные об астероиде старые, можно и не найти. Лучше сначала навести телескоп.");
     }
@@ -606,7 +677,7 @@ fn confirm(game: &Game, view: &View, id: ShipId, order: &Order, repeat: bool) ->
 /// Сколько горючего не хватает на вылет с обратной дорогой.
 fn lack(view: &View, one: &ShipView, estimate: &world::Estimate) -> Mass {
     let short = if one.home || one.kind == ShipKind::Module {
-        estimate.from_home - propellant_in(&view.module().report.hold)
+        estimate.from_home - fuel_in(one.drive, &view.module().report.hold)
     } else if one.report.location == Location::At(Place::Ceres) {
         // Там докупит.
         Mass::ZERO
@@ -623,20 +694,21 @@ fn fuel_lines(view: &View, one: &ShipView, estimate: &world::Estimate) -> Vec<St
         return Vec::new();
     }
     let hold = &view.module().report.hold;
-    let ready = mass(propellant_in(hold));
+    let ready = mass(fuel_in(one.drive, hold));
+    let fuel = capitalize(fuel_of(one.drive));
     let lack = lack(view, one, estimate);
     let need = mass(estimate.fuel);
     let in_tanks = mass(one.report.propellant);
     let by_module = one.kind == ShipKind::Module;
     let mut lines = Vec::new();
     if by_module {
-        lines.push(format!("Горючего нужно {need}, на складе готово {ready}."));
+        lines.push(format!("{fuel} нужно {need}, на складе готово {ready}."));
     } else if one.home && !estimate.from_home.is_zero() {
         let from_home = mass(estimate.from_home);
-        lines.push(format!("Горючего нужно {need}: в баках {in_tanks}, ещё {from_home} возьмёт со склада."));
+        lines.push(format!("{fuel} нужно {need}: в баках {in_tanks}, ещё {from_home} возьмёт со склада."));
         lines.push(format!("На складе готово {ready}."));
     } else {
-        lines.push(format!("Горючего нужно {need}, в баках {in_tanks}."));
+        lines.push(format!("{fuel} нужно {need}, в баках {in_tanks}."));
     }
     if lack.is_zero() {
         return lines;
@@ -653,7 +725,22 @@ fn fuel_lines(view: &View, one: &ShipView, estimate: &world::Estimate) -> Vec<St
         lines.push(format!("Выбросьте лишнее, это есть в меню комбайна: {}.", mass_up(excess)));
     }
     if on_ceres(view) && (by_module || one.home) {
-        lines.push("Горючее продают здесь же: в меню модуля «Заправиться».".into());
+        // Модуль заправляют тем, на чём летает он сам. Комбайну с другим двигателем это не поможет.
+        let same = one.drive.burns_water() == view.module().drive.burns_water();
+        lines.push(match (same, one.drive.burns_water()) {
+            (true, true) => "Воду продают здесь же: в меню модуля «Заправиться».".into(),
+            (true, false) => "Горючее продают здесь же: в меню модуля «Заправиться».".into(),
+            (false, true) => "Воду продают здесь же: C, «Купить», потом «Забрать заказ».".into(),
+            (false, false) => "Метан и кислород продают здесь же: C, «Купить», потом «Забрать заказ».".into(),
+        });
+        return lines;
+    }
+    if one.drive.burns_water() {
+        if by_module || one.home {
+            lines.push(
+                "Воду можно накопать на богатом углистом или ледяном астероиде или купить на Церере.".into(),
+            );
+        }
         return lines;
     }
     let advice = if by_module { throw_advice(view) } else { Vec::new() };
@@ -671,12 +758,12 @@ fn fuel_lines(view: &View, one: &ShipView, estimate: &world::Estimate) -> Vec<St
 fn throw_advice(view: &View) -> Vec<String> {
     let report = &view.module().report;
     let parts = report.parts.mass();
-    let Some(now) = ballast_to_throw(&report.hold, parts) else { return Vec::new() };
+    let Some(now) = ballast_to_throw(view.module().drive, &report.hold, parts) else { return Vec::new() };
     let mut lines = vec![format!("Склад слишком тяжёлый. Чтобы улететь сейчас, выбросьте {}.", mass_up(now))];
     let raw = fuel_from_raw(&report.hold);
     if raw >= Mass::tons(1) {
-        let time = duration(raw.times(fuel_per_day().per_second_of_day()));
-        let later = match ballast_to_throw(&after_processing(&report.hold), parts) {
+        let time = duration(raw.times(fuel_per_day(view.module().drive).per_second_of_day()));
+        let later = match ballast_to_throw(view.module().drive, &after_processing(&report.hold), parts) {
             Some(later) => format!("хватит выбросить {}", mass_up(later)),
             None => "выбрасывать ничего не придётся".into(),
         };
@@ -695,23 +782,35 @@ fn on_ceres(view: &View) -> bool {
 fn fuel_up(view: &View) -> Menu {
     let mut menu = Menu::new("Заправить модуль");
     let report = &view.module().report;
-    let per_ton = money(propellant_cents() * 10);
-    menu.say(format!("У вас {}. Тонна горючего стоит {per_ton}: в ней метан и кислород.", money(view.money)));
-    menu.say(format!("На складе готово {}.", mass(propellant_in(&report.hold))));
+    let drive = view.module().drive;
+    let water = drive.burns_water();
+    let per_ton = money(fuel_cents(drive) * 10);
+    let what = if water {
+        "воды стоит {}."
+    } else {
+        "горючего стоит {}: в ней метан и кислород."
+    }
+    .replace("{}", &per_ton);
+    menu.say(format!("У вас {}. Тонна {what}", money(view.money)));
+    menu.say(format!("На складе готово {}.", mass(fuel_in(drive, &report.hold))));
     if !view.warehouse.is_empty() {
         let order = mass(view.warehouse.mass());
         menu.say(format!("Сначала заберите заказ, {order}: здесь он не посчитан."));
         menu.add("Забрать заказ", Choice::Tweak(Command::PickUp));
     }
     let mut add = |load: Mass, tail: &str| {
-        let cost = money(propellant_cents() * load.whole_kg() / 100);
+        let cost = money(fuel_cents(drive) * load.whole_kg() / 100);
         let label = format!("{:>7}{cost:>13}{tail}", mass(load));
         menu.add(label, Choice::Do(Command::FuelUp { mass: load }));
     };
     let mut enough = Vec::new();
-    for (flights, tail) in [(1, "   хватит на один перелёт"), (2, "   хватит на два: туда и обратно")]
-    {
-        let load = fuel_to_add(&report.hold, report.parts.mass(), flights);
+    let tails = if water {
+        ["   хватит на миллион километров", "   хватит на миллион туда и обратно"]
+    } else {
+        ["   хватит на один перелёт", "   хватит на два: туда и обратно"]
+    };
+    for (flights, tail) in [1, 2].into_iter().zip(tails) {
+        let load = fuel_to_add(drive, &report.hold, report.parts.mass(), flights);
         if load.is_zero() {
             enough.push(flights);
         } else {
@@ -723,7 +822,9 @@ fn fuel_up(view: &View) -> Menu {
     }
     match enough.len() {
         0 => {}
+        1 if water => menu.say("На миллион километров уже хватит."),
         1 => menu.say("На один перелёт уже хватит."),
+        _ if water => menu.say("На миллион километров туда и обратно уже хватит."),
         _ => menu.say("На два перелёта уже хватит."),
     }
     menu.say("Это для самого модуля с тем, что лежит на складе. Комбайны возьмут отсюда же.");
@@ -757,7 +858,7 @@ fn throw_amount(view: &View, what: Good) -> Menu {
         let throw = Command::Throw { good: what, mass: load };
         menu.add(format!("{label:<10}{income:>12}{tail}"), Choice::Do(throw));
     };
-    let excess = ballast_to_throw(&report.hold, report.parts.mass());
+    let excess = ballast_to_throw(view.module().drive, &report.hold, report.parts.mass());
     if let Some(excess) = excess.filter(|excess| *excess <= all) {
         add(mass_up(excess), excess, "   и горючего хватит на перелёт");
     }
@@ -782,7 +883,7 @@ fn how_to_make(view: &View, lack: Mass) -> String {
             .collect();
         return format!("Чтобы его сделать, добудьте ещё {}.", missing.join(" и "));
     }
-    let time = duration(lack.times(fuel_per_day().per_second_of_day()));
+    let time = duration(lack.times(fuel_per_day(view.module().drive).per_second_of_day()));
     if view.base.processor == Processor::Fuel {
         format!("Сырьё есть, переработчик сделает это за {time}.")
     } else {
@@ -791,9 +892,10 @@ fn how_to_make(view: &View, lack: Mass) -> String {
 }
 
 /// Что выйдет из сырья на складе и за сколько, а если ничего, то чего не хватает.
-fn forecast(mode: Processor, hold: &Stock) -> Option<Result<(Mass, i64), Good>> {
+fn forecast(view: &View, mode: Processor) -> Option<Result<(Mass, i64), Good>> {
+    let hold = &view.module().report.hold;
     // Воду переработчик разлагает с одной скоростью в обоих режимах.
-    let water_per_day = raw_for_fuel(fuel_per_day()).0.per_second_of_day();
+    let water_per_day = raw_for_fuel(fuel_per_day(view.module().drive)).0.per_second_of_day();
     let (made, water, missing) = match mode {
         Processor::Off => return None,
         Processor::Oxygen => (hold[Good::Water].part(8, 9), hold[Good::Water], Good::Water),
@@ -817,11 +919,16 @@ fn processor_state(view: &View) -> (String, Color) {
     if report.broken.contains(&Node::Processor) {
         return trouble("сломан".into());
     }
-    // От батареи он не работает, только от панелей.
-    if report.broken.contains(&Node::Panels) || report.battery == 0 {
+    // От батареи он не работает, только от панелей и термоядерного реактора.
+    let reactor = view.module().drive == Drive::Fusion && !report.broken.contains(&Node::Engine);
+    let flying = matches!(report.location, Location::Flying(_));
+    if report.battery == 0 || (report.broken.contains(&Node::Panels) && (flying || !reactor)) {
         return trouble("стоит: нет энергии".into());
     }
-    match forecast(view.base.processor, &report.hold) {
+    if flying && view.module().drive == Drive::Ion {
+        return trouble("стоит: весь ток у двигателя".into());
+    }
+    match forecast(view, view.base.processor) {
         Some(Err(missing)) => trouble(format!("стоит: мало {}", genitive(missing))),
         _ => (format!("делает {product}"), Color::Green),
     }
@@ -875,7 +982,7 @@ fn module_page(view: &View) -> Menu {
         (Processor::Oxygen, "вода → кислород"),
         (Processor::Off, "выключен"),
     ] {
-        let label = match forecast(mode, hold) {
+        let label = match forecast(view, mode) {
             Some(Ok((made, time))) => format!("{label:<32}{:>8}  за {}", mass(made), duration(time)),
             Some(Err(missing)) => format!("{label:<32}мало {}", genitive(missing)),
             None => label.into(),
@@ -892,9 +999,15 @@ fn module_page(view: &View) -> Menu {
         menu.head(Section::new("Церера", ("модуль у причала".into(), Color::Green)));
         menu.open("Продать со склада…", Page::SellGood);
         menu.add("Забрать заказ", Choice::Do(Command::PickUp));
+        menu.open("Сменить двигатель…", Page::Refit(module.id));
     }
     menu.open("Починить модуль…", Page::Repair(module.id));
-    menu.head(Section::new("Модуль", (String::new(), Color::Gray)));
+    let engine = if module.drive == Drive::Methane {
+        String::new()
+    } else {
+        format!("двигатель {}", engine(module.drive))
+    };
+    menu.head(Section::new("Модуль", (engine, Color::Gray)));
     menu.open("Лететь…", Page::Fly(module.id));
     menu.open("Поделиться зарядом…", Page::Charge(module.id));
     menu.open("Выбросить со склада…", Page::ThrowGood);
@@ -1037,9 +1150,10 @@ fn ceres_page(view: &View) -> Menu {
     if on_ceres(view) {
         menu.open("Заправить модуль…", Page::FuelUp);
     }
-    for what in [Good::Oxygen, Good::Methane, Good::Iron] {
+    for what in [Good::Oxygen, Good::Methane, Good::Iron, Good::Water] {
         let cents = price(what).buy.unwrap_or(0);
-        menu.open(format!("Купить {}, {} за тонну…", good(what), money(cents * 10)), Page::BuyGood(what));
+        let name = if what == Good::Water { "воду" } else { good(what) };
+        menu.open(format!("Купить {name}, {} за тонну…", money(cents * 10)), Page::BuyGood(what));
     }
     for part in Node::ALL {
         let purchase = Purchase::Part(part);
@@ -1048,6 +1162,12 @@ fn ceres_page(view: &View) -> Menu {
     }
     let cost = money(Purchase::Harvester.cost().unwrap_or(0));
     menu.add(format!("Новый комбайн, {cost}. Прилетит сам"), Choice::Do(Command::Buy(Purchase::Harvester)));
+    let cost = money(Purchase::IonHarvester.cost().unwrap_or(0));
+    menu.add(
+        format!("Он же с ионным двигателем, {cost}. Лететь будет месяц"),
+        Choice::Do(Command::Buy(Purchase::IonHarvester)),
+    );
+    menu.open("Двигатели: какие бывают и где их ставят", Page::HelpAbout(ENGINES_HELP));
     menu
 }
 
@@ -1218,7 +1338,9 @@ pub fn look(view: &View, look: Look) -> String {
 }
 
 /// Справка по темам. Каждая помещается на самый маленький экран.
-pub const HELP: [(&str, &[&str]); 5] = [
+const ENGINES_HELP: usize = 5;
+
+pub const HELP: [(&str, &[&str]); 6] = [
     (
         "Как здесь жить",
         &[
@@ -1265,6 +1387,15 @@ pub const HELP: [(&str, &[&str]); 5] = [
             "Груз можно отдать. Это безопасно, но слух разойдётся. Если пираты войдут, можно погибнуть.",
             "Комбайн вдали от дома могут ограбить, а не последний – и угнать.",
             "Обзор неба иногда замечает их за несколько суток. Держите заряд, болванки и запасные панели.",
+        ],
+    ),
+    (
+        "Двигатели",
+        &[
+            "Меняют их на Церере: прилетите туда и откройте меню корабля. Там же можно вернуть метановый.",
+            "Метановый есть у всех. Миллион километров за 12 суток, но горючего уходит почти столько же, сколько весит корабль.",
+            "Ионный летит в три-пять раз дольше: чем тяжелее груз, тем медленнее. Тонны воды хватает на миллион километров. Ему нужны целые панели, и от пиратов на нём не уйти.",
+            "Термоядерный: миллион километров за 3–5 суток, тоже на воде. Стоит как пенсия, зато на стоянке даёт ток.",
         ],
     ),
 ];
@@ -1546,5 +1677,63 @@ mod tests {
                 .filter_map(|item| item.section.as_ref())
                 .any(|one| one.state.contains("бур, ещё 4 сут"))
         );
+    }
+
+    /// Партия, в которой у кораблей такие двигатели, а денег и воды вдоволь.
+    fn game_with_engines(module: &str, harvester: &str, place: &str) -> Game {
+        let mut save = serde_json::to_value(Game::new(812)).unwrap();
+        for (ship, drive) in [module, harvester].into_iter().enumerate() {
+            save["world"]["ships"][ship]["drive"] = drive.into();
+            if place == "Ceres" {
+                save["world"]["ships"][ship]["location"] = serde_json::json!({ "At": "Ceres" });
+            }
+        }
+        save["world"]["ships"][0]["hold"][Good::Water as usize] = 30_000_000_000_000_i64.into();
+        save["world"]["prospectors"][0]["money"] = 2_100_000.into();
+        serde_json::from_value(save).unwrap()
+    }
+
+    fn labels(game: &Game, page: &Page) -> Vec<String> {
+        build(page, game, &Settings::default()).items.into_iter().map(|item| item.label).collect()
+    }
+
+    #[test]
+    fn engine_is_changed_only_on_ceres() {
+        let has =
+            |game: &Game, page: &Page| labels(game, page).iter().any(|label| label.contains("двигатель…"));
+        let home = Game::new(812);
+        let ship = home.view().ships[1].id;
+        assert!(!has(&home, &Page::Ship(ship)) && !has(&home, &Page::Module));
+        let mut game = game_with_engines("Methane", "Methane", "Ceres");
+        assert!(has(&game, &Page::Ship(ship)) && has(&game, &Page::Module));
+
+        let menu = build(&Page::Refit(ship), &game, &Settings::default());
+        assert!(menu.items[0].label.starts_with("Ионный") && menu.items[0].label.contains("60 000 кр"));
+        let Choice::Do(refit) = menu.items[0].choice.clone() else { panic!() };
+        game.execute(refit).unwrap();
+        game.advance(Duration::from_secs(1));
+        assert!(game.journal.entries().iter().any(|entry| entry.text.contains("двигатель теперь ионный")));
+        assert!(text(&Page::Ship(ship), &game).contains("Двигатель ионный"));
+        assert!(labels(&game, &Page::Refit(ship))[0].starts_with("Метановый"));
+    }
+
+    #[test]
+    fn water_engines_ask_for_water_and_not_for_fuel() {
+        let game = game_with_engines("Fusion", "Ion", "Home");
+        let order = Order::Fly { to: Destination::Ceres };
+        for ship in &game.view().ships {
+            let said = text(&Page::Confirm(ship.id, order.clone(), false), &game);
+            assert!(said.contains("Воды нужно") && !said.contains("орючего"), "{said}");
+            assert!(!said.contains("дышать") && !said.contains("Не хватает"), "{said}");
+        }
+        let game = game_with_engines("Ion", "Fusion", "Ceres");
+        assert!(text(&Page::FuelUp, &game).contains("Тонна воды стоит 200 кр"));
+        let harvester = game.view().ships[1].id;
+        let [_, ion, fusion] = Drive::ALL.map(|drive| {
+            labels(&game, &Page::Refit(harvester))
+                .iter()
+                .any(|label| label.starts_with(&capitalize(engine(drive))))
+        });
+        assert!(ion && !fusion, "нынешний двигатель не предлагают");
     }
 }

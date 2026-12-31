@@ -2,7 +2,7 @@
 // Модуль подключают тест и два примера, и каждому нужна только часть.
 #![allow(dead_code)]
 
-use world::balance::{FIRST_MONEY, HARVESTER_PRICE, PART_PRICE};
+use world::balance::{FIRST_MONEY, HARVESTER_PRICE, PART_PRICE, engine_price};
 use world::*;
 
 pub const ME: ProspectorId = ProspectorId(0);
@@ -69,14 +69,18 @@ pub fn lazy(world: &mut World, view: &View) {
 /// Разумный бот: держит запас воды, делает горючее, чинит и возит на Цереру `goal`.
 pub struct Sensible {
     pub goal: Good,
+    /// Какой двигатель он ставит комбайнам, как только хватает денег.
+    pub drive: Drive,
 }
 
 impl Sensible {
     pub fn act(&mut self, world: &mut World, view: &View) {
         self.run_module(world, view);
         self.run_telescope(world, view);
-        if view.money > HARVESTER_PRICE + 30_000 && view.harvesters().count() < 3 {
-            send(world, Command::Buy(Purchase::Harvester));
+        let newcomer = if self.drive == Drive::Ion { Purchase::IonHarvester } else { Purchase::Harvester };
+        let price = newcomer.cost().expect("комбайны продают");
+        if view.money > price + 30_000 && view.harvesters().count() < 3 {
+            send(world, Command::Buy(newcomer));
         }
         for ship in view.harvesters() {
             // Каждый раз смотрим заново: предыдущий комбайн уже что-то взял со склада.
@@ -87,7 +91,9 @@ impl Sensible {
 
     fn run_module(&self, world: &mut World, view: &View) {
         let hold = &view.module().report.hold;
-        let both = !hold[Good::Water].is_zero() && !hold[Good::Hydrocarbons].is_zero();
+        // Кто летает на воде, тому горючее ни к чему.
+        let needed = self.goal == Good::Methane || view.harvesters().any(|ship| !ship.drive.burns_water());
+        let both = needed && !hold[Good::Water].is_zero() && !hold[Good::Hydrocarbons].is_zero();
         let mode = if both { Processor::Fuel } else { Processor::Off };
         if view.base.processor != mode {
             send(world, Command::SetProcessor(mode));
@@ -194,6 +200,9 @@ impl Sensible {
         let home = Order::Fly { to: Destination::Home };
         if !ship.home {
             if *place == Place::Ceres {
+                if ship.drive != self.drive && view.money > engine_price(self.drive) + 10_000 {
+                    send(world, Command::Refit { ship: id, drive: self.drive });
+                }
                 while world.view(ME).money > PART_PRICE + 4000
                     && let Some(node) = self.wanted_part(&world.view(ME))
                 {
@@ -234,7 +243,8 @@ impl Sensible {
             send(world, order(mine(Good::Water, 20, Depot::Home)));
             return;
         }
-        if hold[Good::Hydrocarbons] < Mass::tons(2) {
+        let on_water = ship.drive.burns_water();
+        if hold[Good::Hydrocarbons] < Mass::tons(2) && !on_water {
             send(world, order(mine(Good::Hydrocarbons, 5, Depot::Home)));
             return;
         }
@@ -253,7 +263,7 @@ impl Sensible {
             Good::Oxygen => return,
         };
         let Some(estimate) = world.estimate(ME, ship.id, &trip) else { return };
-        let mut methane = estimate.from_home.part(1, 5);
+        let mut methane = if on_water { Mass::ZERO } else { estimate.from_home.part(1, 5) };
         if self.goal == Good::Methane {
             methane += Mass::tons(8);
         }

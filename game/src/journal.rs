@@ -2,8 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 use world::{
-    DAY, Failure, HOUR, Mass, News, Node, Purchase, Refusal, RockKind, ShipId, Stock, Threat, Time, View,
-    ballast_to_throw,
+    DAY, Drive, Failure, HOUR, Mass, News, Node, Purchase, Refusal, RockKind, ShipId, Stock, Threat, Time,
+    View, ballast_to_throw,
 };
 
 use crate::format::*;
@@ -275,6 +275,8 @@ pub fn failure(why: Failure) -> String {
         Failure::NothingToLoad => "Грузить нечего",
         Failure::NoPart => "Нужной запчасти на складе нет",
         Failure::BrokenEngine => "Пробный пуск не удался, остаюсь на месте",
+        Failure::BrokenPanels => "Ионному двигателю нужен ток, а панели сломаны. Остаюсь",
+        Failure::TooSlowToFlee => "От пиратов на ионной тяге не уйти. За час сдвинемся на полкилометра",
         Failure::BrokenDrill => "Бур не работает, копать нечем",
         Failure::ShipNotFound => "Выручать некого: здесь никого нет",
         Failure::RockNotFound => "Астероида нет ни здесь, ни рядом. Данные устарели",
@@ -335,6 +337,7 @@ fn found(kind: RockKind) -> &'static str {
 fn phrase(view: &View, time: Time, news: &News) -> (String, String, Tone) {
     // Корабль, который прислал новость, в ту же секунду могли и угнать.
     let from = |id: ShipId| view.ship(id).map_or("Комбайн", |one| ship(one)).to_string();
+    let drive = |id: ShipId| view.ship(id).map_or(Drive::Methane, |one| one.drive);
     let is_module = |id: ShipId| id == view.module().id;
     let module = || "Модуль".to_string();
     let telescope = || "Телескоп".to_string();
@@ -352,6 +355,9 @@ fn phrase(view: &View, time: Time, news: &News) -> (String, String, Tone) {
         News::Arrived { ship, place } => {
             (from(*ship), format!("Прилетел, стою {}", at(view, *place, is_module(*ship))), Calm)
         }
+        News::Refueled { ship, mass: water, paid: 0 } if drive(*ship).burns_water() => {
+            (from(*ship), format!("Залил {} воды", mass(*water)), Calm)
+        }
         News::Refueled { ship, mass: fuel, paid: 0 } => {
             let oxygen = view.breath_days;
             let text = format!("Взял {} горючего. Дышать вам осталось {}", mass(*fuel), days(oxygen));
@@ -361,7 +367,8 @@ fn phrase(view: &View, time: Time, news: &News) -> (String, String, Tone) {
             (from(*ship), format!("Заправил {} за {}", mass(*fuel), money(*paid)), Calm)
         }
         News::LowReturnFuel { ship } => {
-            (from(*ship), "На обратный путь горючего не хватит. Просто чтобы вы знали".into(), Bad)
+            let what = fuel_of(drive(*ship));
+            (from(*ship), format!("На обратный путь {what} не хватит. Просто чтобы вы знали"), Bad)
         }
         News::Mined { ship, good, mass } => (from(*ship), format!("Добыл {}", amount(*good, *mass)), Good),
         News::Exhausted { ship, good: what } => {
@@ -397,9 +404,11 @@ fn phrase(view: &View, time: Time, news: &News) -> (String, String, Tone) {
             let text = "Я же говорил, через неделю. Кислород выгрузил. Заходите и вы, если что";
             ("Сосед".into(), text.into(), Good)
         }
-        News::HelpRefueled { ship, mass: fuel } => {
-            ("Сосед".into(), format!("{} заправил, дал {} горючего", from(*ship), mass(*fuel)), Good)
-        }
+        News::HelpRefueled { ship, mass: fuel } => (
+            "Сосед".into(),
+            format!("{} заправил, дал {} {}", from(*ship), mass(*fuel), fuel_of(drive(*ship))),
+            Good,
+        ),
         News::Dumped { ship, cargo } => {
             let list: Vec<String> = cargo.iter().map(|(good, mass)| amount(good, mass)).collect();
             (from(*ship), format!("За бортом {}", list.join(", ")), Calm)
@@ -407,9 +416,12 @@ fn phrase(view: &View, time: Time, news: &News) -> (String, String, Tone) {
         News::Done { ship } if is_module(*ship) => (module(), "Приехали".into(), Calm),
         News::Done { ship } => (from(*ship), "Приказ выполнен, жду следующего".into(), Calm),
         News::CycleDone { ship } => (from(*ship), "Круг закончен, начинаю новый".into(), Calm),
+        News::Failed { ship, why: Failure::NoFuel } if drive(*ship).burns_water() => {
+            (from(*ship), "Воды не хватает, никуда не лечу".into(), Bad)
+        }
         News::Failed { ship, why: Failure::NoFuel } if is_module(*ship) => {
             let report = &view.module().report;
-            let text = match ballast_to_throw(&report.hold, report.parts.mass()) {
+            let text = match ballast_to_throw(Drive::Methane, &report.hold, report.parts.mass()) {
                 Some(excess) => format!(
                     "Горючего не хватает, склад слишком тяжёлый. Если выбросить {}, полетим. M, «Выбросить со склада»",
                     mass_up(excess)
@@ -429,10 +441,30 @@ fn phrase(view: &View, time: Time, news: &News) -> (String, String, Tone) {
                 Purchase::Good(good, mass) => format!("Оплачено: {}, {}", amount(*good, *mass), money(*paid)),
                 Purchase::Part(part) => format!("Оплачено: {}, {}", node(*part), money(*paid)),
                 Purchase::Harvester => format!("Новый комбайн вылетел к вам, {}", money(*paid)),
+                Purchase::IonHarvester => {
+                    format!(
+                        "Новый комбайн с ионным двигателем вылетел к вам, {}. Не торопите его",
+                        money(*paid)
+                    )
+                }
             };
-            let tail =
-                if *what == Purchase::Harvester { "" } else { ". Груз ждёт на складе" };
+            let tail = if matches!(what, Purchase::Harvester | Purchase::IonHarvester) {
+                ""
+            } else {
+                ". Груз ждёт на складе"
+            };
             (ceres(), text + tail, Calm)
+        }
+        News::Refitted { ship, drive, paid, refund } => {
+            let name = if is_module(*ship) { "Модуль".into() } else { from(*ship) };
+            let back = if *refund > 0 {
+                format!(". За слитое из баков вернули {}", money(*refund))
+            } else {
+                String::new()
+            };
+            let joke = if *drive == Drive::Fusion { ". Пенсия подождёт" } else { "" };
+            let text = format!("{name}: двигатель теперь {}, {}{back}{joke}", engine(*drive), money(*paid));
+            (ceres(), text, Good)
         }
         News::Introduced { ship } => {
             let name = from(*ship);

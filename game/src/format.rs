@@ -1,7 +1,8 @@
 //! Числа, единицы и названия для игрока.
 
 use world::{
-    DAY, Good, HOUR, Location, MINUTE, Mass, Node, Place, RockId, RockKind, ShipKind, ShipView, Time, View,
+    DAY, Drive, Good, HOUR, Location, MINUTE, Mass, Node, Place, RockId, RockKind, ShipKind, ShipView, Time,
+    View,
 };
 
 /// `1234567` → `1 234 567`.
@@ -131,6 +132,20 @@ pub fn node(node: Node) -> &'static str {
         Node::Processor => "переработчик",
         Node::Transmitter => "передатчик",
     }
+}
+
+/// Какой двигатель: «ионный».
+pub fn engine(drive: Drive) -> &'static str {
+    match drive {
+        Drive::Methane => "метановый",
+        Drive::Ion => "ионный",
+        Drive::Fusion => "термоядерный",
+    }
+}
+
+/// Чем заправляют такой двигатель: «горючего» или «воды».
+pub fn fuel_of(drive: Drive) -> &'static str {
+    if drive.burns_water() { "воды" } else { "горючего" }
 }
 
 pub fn rock(id: RockId) -> String {

@@ -74,7 +74,8 @@ impl Cue {
             | News::Repaired { .. }
             | News::Charged { .. }
             | News::Helped { .. }
-            | News::Printed { .. } => Cue::Done,
+            | News::Printed { .. }
+            | News::Refitted { .. } => Cue::Done,
             News::HelpComing { .. }
             | News::HelpCame
             | News::HelpRefueled { .. }

@@ -275,3 +275,33 @@ fn games_saved_before_the_engines_still_open() {
     let loaded: World = serde_json::from_value(save).unwrap();
     assert_eq!(loaded, world);
 }
+
+/// Сколько кредитов в сутки приносят `fleet` комбайнов, которые возят углеводороды из дома на Цереру.
+fn income_per_day(drive: Drive, fleet: i64) -> i64 {
+    let mut world = fitted(YOLO, drive);
+    fill_store(&mut world);
+    let ship = world.ships[YOLO].id;
+    let good = Good::Hydrocarbons;
+    let job = Order::Mine { rock: home_rock(&world), good, amount: Mass::tons(20), deliver: Depot::Ceres };
+    let there = world.estimate(ME, ship, &job).unwrap();
+    world.ships[YOLO].location = Location::At(Place::Ceres);
+    let back = world.estimate(ME, ship, &fly(Destination::Home)).unwrap();
+    let fuel = there.fuel + back.fuel;
+    // Топливо комбайн копает сам, а горючее ещё и делает переработчик, один на всех.
+    let (water, carbon) = if drive.burns_water() { (fuel, Mass::ZERO) } else { raw_for_fuel(fuel) };
+    let dig = |good, mass: Mass| mass.times(drill_per_day(good).per_second_of_day());
+    let trip = there.duration + back.duration + dig(Good::Water, water) + dig(good, carbon);
+    let brewing = if drive.burns_water() { 0 } else { fuel.times(fuel_per_day(drive).per_second_of_day()) };
+    let trip = (trip / fleet).max(brewing);
+    20_000 * price(good).sell / 100 * DAY / trip
+}
+
+#[test]
+fn ion_engine_is_for_a_fleet_and_methane_for_a_single_harvester() {
+    let table = [1, 2, 4, 6].map(|fleet| Drive::ALL.map(|drive| income_per_day(drive, fleet)));
+    println!("кр в сутки у 1, 2, 4 и 6 комбайнов (метан, ионный, термоядерный): {table:?}");
+    let [one, _, _, six] = table;
+    assert!(one[1] < one[0], "{table:?}");
+    assert!(six[1] > six[0], "{table:?}");
+    assert!(one[2] > one[0], "{table:?}");
+}
