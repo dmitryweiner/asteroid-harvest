@@ -90,5 +90,5 @@ shot module "$start$(hours 60)" 'Type "m"'
 shot map "$trip" Tab Enter
 shot telescope "$trip" 'Type "t"' 'Down 4'
 shot rock "$trip" 'Type "t"' 'Down 4' Enter 'Down 2' Enter
-shot radar "$trip#4~~~~~~~~~" 'Type "r"' 'Type "-"'
-shot defence "$trip#4~~~~~~~~~~3~~~~~~~" 'Type "b"' Enter
+shot radar "$trip#4~~~~~~4~~~" 'Type "r"' 'Type "-"'
+shot defence "$trip#4~~~~~~4~~~~3~~~~~~~~" 'Type "b"' Enter

@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ceres::Purchase;
 use crate::goods::{Good, Node, Stock};
+use crate::pirates::Threat;
 use crate::rocks::{RockId, RockKind};
 use crate::ships::{Place, Ship, ShipId, ShipKind};
 use crate::units::{Mass, Time};
@@ -181,6 +182,14 @@ pub enum News {
     StrangerBrakes {
         arrive: Time,
     },
+    /// Пираты говорят по радио.
+    Threat(Threat),
+    /// Дежурный приказ – стрелять, но по людям система не хочет. Номер отговорки по порядку.
+    HoldingFire {
+        step: usize,
+    },
+    /// Разрешения не дождалась и сейчас выстрелит сама.
+    GaveUp,
     TargetConfirmed,
     Lasers {
         shots: i64,

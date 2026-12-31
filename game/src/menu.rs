@@ -686,6 +686,7 @@ fn module_page(view: &View) -> Menu {
     menu.open("Лететь…", Page::Fly(module.id));
     menu.open("Поделиться зарядом…", Page::Charge(module.id));
     menu.open("Сигнал бедствия…", Page::Sos);
+    menu.open("Защита от пиратов…", Page::Defence);
     if module.report.location == Location::At(Place::Ceres) {
         menu.open("Продать со склада…", Page::SellGood);
         menu.add("Забрать заказ", Choice::Do(Command::PickUp));
@@ -737,9 +738,9 @@ fn defence_page(view: &View) -> Menu {
         Some(raid) => {
             menu.say(whereabouts(view, raid));
             menu.say(if raid.confirmed {
-                "Цель подтверждена, система целится всерьёз."
+                "Огонь разрешён, система целится всерьёз."
             } else {
-                "Система считает, что это камень, и целится хуже. Подтвердите цель."
+                "Без разрешения система целится нехотя: вдруг там люди. Разрешите огонь."
             });
         }
     }
@@ -768,7 +769,9 @@ fn whereabouts(view: &View, raid: &RaidView) -> String {
     let away = distance(raid.distance);
     let left = duration(raid.arrive - view.time);
     match raid.phase {
-        RaidPhase::Coasting => format!("Корабль без позывных, до него {away}. Будет через {left}."),
+        RaidPhase::Coasting => {
+            format!("Возможно, метеорит. Позывных нет, до него {away}. Будет через {left}.")
+        }
         RaidPhase::Braking => format!("Пираты тормозят, до них {away}. Будут через {left}."),
         RaidPhase::Boarding { until } => {
             format!("Пираты режут люк. Осталось {}.", seconds(until - view.time))
@@ -788,9 +791,9 @@ fn battle(menu: &mut Menu, view: &View, raid: &RaidView) {
         (Some(chance), _) => format!("попадёт с вероятностью {chance}%"),
     };
     let confirm = if raid.confirmed {
-        "Цель подтверждена"
+        "Огонь по кораблю разрешён"
     } else {
-        "Подтвердить цель: это не камень"
+        "Разрешить огонь по кораблю"
     };
     menu.add(confirm, Choice::Tweak(Command::Defend(Defence::Confirm)));
     for (label, what, state) in [
@@ -1013,8 +1016,8 @@ pub const HELP: [(&str, &[&str]); 5] = [
     (
         "Пираты",
         &[
-            "Прилетают на богатый склад и громкие продажи. Факел виден за час до них, на ×3600 это секунда.",
-            "B – защита. Дежурный приказ система выполнит сама, но целится она хуже: подтвердите, что это не камень.",
+            "Прилетают на богатый склад и громкие продажи. Факел виден за час до них, время само замедлится до ×60.",
+            "B – защита. Дежурный приказ система выполнит сама, но целится нехотя: по людям ей нельзя. Разрешите огонь по кораблю.",
             "Лазер бьёт со 100 км и сажает батарею, болванка верна с 20 км. Болванки отливают из железа.",
             "Груз можно отдать. Это безопасно, но слух разойдётся. Если пираты войдут, можно погибнуть.",
             "Комбайн вдали от дома могут ограбить, а не последний – и угнать.",
@@ -1040,6 +1043,7 @@ fn settings_page(settings: &Settings) -> Menu {
         |on, label: &str, switch| menu.add(format!("{} {label}", mark(on)), Choice::Switch(switch));
     line(settings.ether, "Журнал: разговоры в эфире", Switch::Ether);
     line(settings.ceres, "Журнал: объявления Цереры", Switch::Ceres);
+    line(settings.slow_down, "Время: замедлять до ×60, когда нападают пираты", Switch::SlowDown);
     for (volume, label) in [
         (Volume::All, "Звук: все события"),
         (Volume::Alarms, "Звук: только тревоги"),
@@ -1152,7 +1156,7 @@ mod tests {
         game.advance(Duration::from_secs(9));
         let battle = labels(&game);
         assert_eq!(battle[..calm.len()], calm);
-        assert!(battle[FIRST_BATTLE_ITEM].starts_with("Подтвердить"), "{battle:?}");
+        assert!(battle[FIRST_BATTLE_ITEM].starts_with("Разрешить огонь"), "{battle:?}");
         game.execute(Command::Defend(Defence::Confirm)).unwrap();
         assert_eq!(labels(&game).len(), battle.len());
     }

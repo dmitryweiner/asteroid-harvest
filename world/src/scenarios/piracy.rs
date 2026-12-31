@@ -151,8 +151,82 @@ fn survey_finds_a_cold_rock_days_before() {
         _ => None,
     });
     assert!(warned.unwrap() > 2 * DAY);
-    // Теперь цель можно подтвердить заранее.
+    // Теперь огонь можно разрешить заранее.
     world.execute(ME, Command::Defend(Defence::Confirm)).unwrap();
+}
+
+/// Что говорят пираты и пушки, по порядку.
+fn talk(events: &[Event]) -> Vec<News> {
+    let spoken = events.iter().map(|event| &event.news).filter(|news| {
+        matches!(
+            news,
+            News::Threat(_) | News::HoldingFire { .. } | News::GaveUp | News::StrangerBrakes { .. }
+        )
+    });
+    spoken.cloned().collect()
+}
+
+#[test]
+fn guns_hold_fire_until_they_give_up() {
+    let mut world = raided(1);
+    let events = run_until(&mut world, 1, |news| matches!(news, News::Lasers { .. }));
+    let arrive = 2 * HOUR;
+    assert_eq!(
+        talk(&events)[..7],
+        [
+            News::StrangerBrakes { arrive },
+            News::Threat(Threat::Demand),
+            News::HoldingFire { step: 0 },
+            News::Threat(Threat::Hurry),
+            News::HoldingFire { step: 1 },
+            News::HoldingFire { step: 2 },
+            News::GaveUp,
+        ]
+    );
+    // Валенок падает один раз.
+    let rest = run_raid(&mut world, |_| {});
+    assert!(!has(&rest, |news| matches!(news, News::GaveUp | News::HoldingFire { .. })));
+}
+
+#[test]
+fn guns_do_not_doubt_when_allowed_or_told_to_wait() {
+    let doubts = |news: &News| matches!(news, News::GaveUp | News::HoldingFire { .. });
+    let mut world = raided(1);
+    run_until(&mut world, 1, |news| matches!(news, News::StrangerBrakes { .. }));
+    world.execute(ME, Command::Defend(Defence::Confirm)).unwrap();
+    let events = run_raid(&mut world, |_| {});
+    assert!(has(&events, |news| matches!(news, News::Lasers { .. })) && !has(&events, doubts));
+
+    let mut world = raided(1);
+    guard(&mut world, Guard::Watch);
+    assert!(!has(&run_raid(&mut world, |_| {}), doubts));
+}
+
+#[test]
+fn pirates_answer_the_first_hit_and_say_goodbye() {
+    let (mut hurt, mut fled) = (0, 0);
+    for seed in 0..20 {
+        let mut world = raided(seed);
+        let events = run_raid(&mut world, watch);
+        let count = |wanted: News| events.iter().filter(|event| event.news == wanted).count();
+        assert!(count(News::Threat(Threat::Hurt)) <= 1);
+        // Попадание могло разбить передатчик, тогда последних слов не слышно.
+        assert!(count(News::Threat(Threat::Flee)) <= count(News::RaidFled));
+        let boarded = events.iter().filter(|event| matches!(event.news, News::Boarding { .. })).count();
+        assert!(count(News::Threat(Threat::Hatch)) <= boarded);
+        hurt += count(News::Threat(Threat::Hurt));
+        fled += count(News::Threat(Threat::Flee));
+    }
+    assert!(hurt > 10 && fled > 10, "{hurt} {fled}");
+}
+
+#[test]
+fn threats_are_not_heard_without_a_transmitter() {
+    let mut world = raided(1);
+    world.ships[MODULE].nodes[Node::Transmitter as usize].broken = true;
+    let events = run_raid(&mut world, |_| {});
+    assert!(has(&events, |news| matches!(news, News::StrangerBrakes { .. })));
+    assert!(!has(&events, |news| matches!(news, News::Threat(_))));
 }
 
 /// Чем кончаются нападения: доли погибших и ограбленных в процентах и сломанные узлы на сотню боёв.
@@ -184,7 +258,7 @@ fn disarm(world: &mut World) {
     world.ships[MODULE].nodes[Node::Panels as usize].broken = true;
 }
 
-/// Старатель у пульта: подтверждает цель, а если пираты уже режут люк, стреляет в упор.
+/// Старатель у пульта: разрешает огонь, а если пираты уже режут люк, стреляет в упор.
 fn watch(world: &mut World) {
     // Смотреть на пульт каждую секунду незачем.
     if world.time() % 20 != 0 {

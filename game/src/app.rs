@@ -3,10 +3,10 @@
 use std::time::Duration;
 
 use ratatui::crossterm::event::KeyCode;
-use world::{Command, Defence, News, RockId};
+use world::{Command, Defence, HOUR, News, RockId, Time};
 
 use crate::format;
-use crate::game::{Game, Heard};
+use crate::game::{Game, Heard, SPEEDS};
 use crate::journal::{hidden, refusal};
 use crate::menu::{self, Choice, Page};
 use crate::radar::RadarEye;
@@ -17,6 +17,9 @@ use crate::windows::{MapEye, Window};
 
 /// Столько держится подсказка внизу экрана.
 const TOAST: Duration = Duration::from_secs(4);
+
+/// Номер скорости, до которой время замедляется при нападении: ×60, час проходит за минуту.
+const ALARM_SPEED: usize = 2;
 
 pub struct App {
     pub game: Game,
@@ -42,6 +45,8 @@ pub struct App {
     /// Звук, который пора сыграть.
     pub cue: Option<Cue>,
     toast: Option<(String, Duration)>,
+    /// Когда время замедлили из-за нападения.
+    slowed: Option<Time>,
     /// Старатель погиб.
     pub over: bool,
 }
@@ -71,6 +76,7 @@ impl App {
             settings: Settings::default(),
             cue: None,
             toast: None,
+            slowed: None,
             over: false,
         }
     }
@@ -112,6 +118,12 @@ impl App {
     /// Разбирает, что случилось в мире.
     fn hear(&mut self) {
         for heard in self.game.take_heard() {
+            if let Heard::News(
+                News::StrangerSeen { .. } | News::StrangerBrakes { .. } | News::Ambushed { .. },
+            ) = heard
+            {
+                self.slow_down();
+            }
             let unheard =
                 matches!(heard, Heard::Chatter(source, text) if hidden(&self.settings, source, text));
             if let Some(cue) = Cue::of(&heard).filter(|_| !unheard) {
@@ -129,6 +141,22 @@ impl App {
         // Камень мог уйти из области и из каталога, пока на него смотрели.
         if self.picture.is_some_and(|rock| self.game.view().rock(rock).is_none()) {
             self.picture = None;
+        }
+    }
+
+    /// На ×3600 час до абордажа проходит за секунду. За одно нападение – один раз: дальше решает старатель.
+    fn slow_down(&mut self) {
+        let now = self.game.world.time();
+        if !self.settings.slow_down || self.slowed.is_some_and(|before| now - before < HOUR) {
+            return;
+        }
+        self.slowed = Some(now);
+        if self.game.speed > ALARM_SPEED {
+            self.game.speed = ALARM_SPEED;
+            self.say(format!(
+                "Нападение! Время замедлено до ×{}. B защита  Пробел пауза",
+                SPEEDS[ALARM_SPEED]
+            ));
         }
     }
 
@@ -355,7 +383,7 @@ impl App {
             | Command::Lighten { .. } => "Приказ отправлен",
             Command::Observe(_) => "Телескоп наводится",
             Command::Print(_) | Command::CastSlugs => "Принтер загудел",
-            Command::Defend(Defence::Confirm) => "Цель подтверждена",
+            Command::Defend(Defence::Confirm) => "Огонь разрешён",
             Command::Defend(Defence::Laser | Defence::Slug) => "Огонь",
             Command::Defend(Defence::Yield) => "Груз отдан",
             Command::CallForHelp => "Сигнал подан",
@@ -708,6 +736,42 @@ mod tests {
         pick(&mut app, "Отдать груз");
         assert!(app.game.view().raid.is_none() && app.menus.is_empty());
         assert!(app.game.journal.entries().iter().any(|entry| entry.source == "Пираты"));
+    }
+
+    #[test]
+    fn time_slows_down_once_when_pirates_come() {
+        let step = Duration::from_millis(50);
+        let attacked = |slow_down| {
+            let mut app = app();
+            app.settings.slow_down = slow_down;
+            app.game.world.rehearse_raid(crate::game::ME, 2 * HOUR);
+            app.game.speed = 4;
+            while app.game.view().raid.is_none() {
+                app.advance(step);
+            }
+            app
+        };
+        let mut app = attacked(true);
+        assert_eq!(app.game.speed, ALARM_SPEED);
+        assert!(app.toast().unwrap().contains("×60"));
+        assert!(app.game.view().raid.unwrap().arrive - app.game.world.time() > 50 * world::MINUTE);
+        // Старатель решил иначе: второй раз за то же нападение время не трогаем.
+        type_keys(&mut app, "4");
+        app.advance(Duration::from_secs(1));
+        assert_eq!(app.game.view().raid.unwrap().phase, world::RaidPhase::Braking);
+        assert_eq!(app.game.speed, 3);
+
+        assert_eq!(attacked(false).game.speed, 4);
+    }
+
+    #[test]
+    fn slow_time_is_not_made_faster() {
+        let mut app = app();
+        app.game.world.rehearse_raid(crate::game::ME, 2 * HOUR);
+        app.game.speed = 1;
+        app.advance(Duration::from_secs(700));
+        assert!(app.game.view().raid.is_some());
+        assert_eq!(app.game.speed, 1);
     }
 
     #[test]

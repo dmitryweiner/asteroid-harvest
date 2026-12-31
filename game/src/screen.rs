@@ -12,7 +12,7 @@ use world::{Location, Look, Place, Point, RaidPhase, ShipKind, ShipView, View};
 use crate::app::App;
 use crate::format::*;
 use crate::game::SPEEDS;
-use crate::journal::{Entry, Tone};
+use crate::journal::{Entry, PIRATES, Tone};
 use crate::menu;
 use crate::portrait::{self, Size};
 use crate::radar;
@@ -133,6 +133,10 @@ fn entry_lines(entry: &Entry, width: usize) -> Vec<Line<'static>> {
         Tone::Bad => Color::Yellow,
         Tone::Deadly => Color::LightRed,
     };
+    // Пиратов видно сразу: и имя, и слова красные и жирные.
+    let pirates = entry.source == PIRATES;
+    let name = if pirates { Style::new().fg(color).bold() } else { Style::new().fg(Color::Cyan) };
+    let words = if pirates { name } else { Style::new().fg(color) };
     let indent = time.chars().count();
     let rows = wrap(&entry.text, width.saturating_sub(indent), source.chars().count());
     rows.into_iter()
@@ -141,11 +145,11 @@ fn entry_lines(entry: &Entry, width: usize) -> Vec<Line<'static>> {
             if row == 0 {
                 Line::from(vec![
                     time.clone().fg(Color::DarkGray),
-                    source.clone().fg(Color::Cyan),
-                    text.fg(color),
+                    Span::styled(source.clone(), name),
+                    Span::styled(text, words),
                 ])
             } else {
-                Line::from(vec![" ".repeat(indent).into(), text.fg(color)])
+                Line::from(vec![" ".repeat(indent).into(), Span::styled(text, words)])
             }
         })
         .collect()
@@ -450,7 +454,8 @@ fn draw_hints(frame: &mut Frame, area: Rect, app: &App) {
     {
         let away = match raid.phase {
             RaidPhase::Boarding { .. } => "Пираты режут люк!".into(),
-            _ => format!("Без позывных, до него {}!", distance(raid.distance)),
+            RaidPhase::Coasting => format!("Без позывных, до него {}!", distance(raid.distance)),
+            _ => format!("Пираты, до них {}!", distance(raid.distance)),
         };
         let text = format!(" {away}  B защита  R радар  Пробел пауза  1-5 время").fg(Color::LightRed);
         frame.render_widget(Line::from(text), area);
@@ -869,20 +874,39 @@ mod tests {
         app.game.world.rehearse_raid(crate::game::ME, 2 * world::HOUR);
         app.game.speed = 3;
         app.advance(std::time::Duration::from_secs(9));
+        assert!(rendered(&app, 80, 24).contains("Время замедлено до ×60"));
+        app.advance(std::time::Duration::from_secs(5));
         let text = rendered(&app, 80, 24);
         assert!(
             text.contains("НАПАДЕНИЕ") && text.contains("B защита  R радар  Пробел пауза  1-5 время"),
             "{text}"
         );
         app.press(KeyCode::Char('r'));
-        assert!(rendered(&app, 80, 24).contains("Без позывных: "));
+        assert!(rendered(&app, 80, 24).contains("Пираты: "));
         app.press(KeyCode::Char('b'));
         let text = rendered(&app, 80, 24);
         for part in
-            ["Пираты тормозят", "Подтвердить цель", "Залп лазером", "Отдать груз", "Без меня: стрелять"]
+            ["Пираты тормозят", "Разрешить огонь", "Залп лазером", "Отдать груз", "Без меня: стрелять"]
         {
             assert!(text.contains(part), "нет «{part}»:\n{text}");
         }
+    }
+
+    #[test]
+    fn pirates_write_in_red() {
+        let entry = |source: &str| Entry {
+            time: 0,
+            source: source.into(),
+            text: "Мы тебя видим. Свет можешь не гасить".into(),
+            tone: Tone::Deadly,
+        };
+        let colors = |source| {
+            let lines = entry_lines(&entry(source), 30);
+            assert!(lines.len() > 1);
+            lines[0].spans[1..].iter().map(|span| span.style.fg.unwrap()).collect::<Vec<_>>()
+        };
+        assert_eq!(colors(PIRATES), [Color::LightRed, Color::LightRed]);
+        assert_eq!(colors("Радар"), [Color::Cyan, Color::LightRed]);
     }
 
     #[test]

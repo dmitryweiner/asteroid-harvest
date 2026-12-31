@@ -8,7 +8,7 @@ use ratatui::style::{Color, Stylize};
 use ratatui::text::Line;
 use ratatui::widgets::{Paragraph, Wrap};
 use world::balance::RADAR_RANGE;
-use world::{Echo, EchoKind, Time, View};
+use world::{Echo, EchoKind, RaidPhase, Time, View};
 
 use crate::format::{self, distance};
 use crate::menu;
@@ -181,6 +181,10 @@ fn name(view: &View, echo: &Echo) -> String {
             view.ship(id).map_or("Чужой корабль".into(), |ship| format::ship(ship).into())
         }
         EchoKind::Neighbour => "Сосед".into(),
+        // Метеориты не тормозят: с этой минуты ясно, кто это.
+        EchoKind::Stranger if view.raid.as_ref().is_some_and(|raid| raid.phase != RaidPhase::Coasting) => {
+            "Пираты".into()
+        }
         EchoKind::Stranger => "Без позывных".into(),
     }
 }
