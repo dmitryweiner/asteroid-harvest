@@ -333,10 +333,6 @@ fn draw_telescope(frame: &mut Frame, inner: Rect, app: &App, view: &View) {
     let width = if app.expanded { 32 } else { 22 };
     let [sky, data] =
         Layout::horizontal([Constraint::Fill(1), Constraint::Length(width)]).spacing(1).areas(inner);
-    // На мелком увеличении подписи сливаются.
-    let names = app.expanded && app.sky.field() <= 180.0;
-    sky::draw(frame.buffer_mut(), sky, &app.sky, view, names);
-
     let mut lines = Vec::new();
     if let Some(watch) = &view.base.telescope {
         let band = match watch.look {
@@ -366,7 +362,31 @@ fn draw_telescope(frame: &mut Frame, inner: Rect, app: &App, view: &View) {
     if view.base.telescope.is_none() && lines.len() < 3 {
         lines.push(Line::from("T – навести".fg(Color::DarkGray)));
     }
-    frame.render_widget(Paragraph::new(lines).fg(Color::Gray).wrap(Wrap { trim: true }), data);
+    let mut text = Buffer::empty(data);
+    Paragraph::new(lines).fg(Color::Gray).wrap(Wrap { trim: true }).render(data, &mut text);
+    // В раскрытом окне небо во всю ширину, текст лежит поверх него. В маленьком текст закрыл бы половину неба.
+    let sky = if app.expanded { inner } else { sky };
+    let covered = strips(&text);
+    // На мелком увеличении подписи сливаются.
+    let names = app.expanded && app.sky.field() <= 180.0;
+    let buffer = frame.buffer_mut();
+    sky::draw(buffer, sky, &app.sky, view, names, &covered);
+    for (y, from, to) in covered {
+        for x in from.max(sky.left())..=to.min(inner.right() - 1) {
+            // Вокруг слов по пустой клетке, чтобы звёзды к ним не прилипали.
+            buffer[(x, y)] = text.cell((x, y)).cloned().unwrap_or_default();
+        }
+    }
+}
+
+/// Где в буфере есть текст: каждая непустая строка и по клетке с обеих сторон от неё.
+fn strips(text: &Buffer) -> Vec<sky::Strip> {
+    let area = text.area;
+    let rows = area.rows().filter_map(|row| {
+        let last = (row.left()..row.right()).rev().find(|x| text[(*x, row.y)].symbol() != " ")?;
+        Some((row.y, row.left().saturating_sub(1), last + 1))
+    });
+    rows.collect()
 }
 
 // --- Шапка и подсказки ---
@@ -838,6 +858,23 @@ mod tests {
             assert_eq!(others, 1, "{text}");
             app.press(KeyCode::Tab);
         }
+    }
+
+    #[test]
+    fn stars_shine_around_the_telescope_caption() {
+        let mut app = app();
+        app.window = Window::Telescope;
+        app.expanded = true;
+        let text = rendered(&app, 120, 40);
+        // Без рамки окна и кавычек, в которых тест печатает строки.
+        let rows: Vec<Vec<char>> = text.lines().map(|line| line.chars().collect()).collect();
+        let caption =
+            rows.iter().position(|row| row.iter().collect::<String>().contains("T – навести")).unwrap();
+        assert!(rows[caption - 1].iter().collect::<String>().contains(" Церера, 1 млн км "), "{text}");
+        let stars = |rows: &[Vec<char>]| {
+            rows.iter().flat_map(|row| &row[90..118]).filter(|symbol| "*.'".contains(**symbol)).count()
+        };
+        assert!(stars(&rows[caption + 1..38]) > 20, "{text}");
     }
 
     #[test]

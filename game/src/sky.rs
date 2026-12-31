@@ -155,7 +155,11 @@ fn things(view: &View) -> Vec<Thing> {
     things
 }
 
-pub fn draw(buffer: &mut Buffer, area: Rect, eye: &SkyEye, view: &View, names: bool) {
+/// Кусок строки: её номер, первая и последняя клетка.
+pub type Strip = (u16, u16, u16);
+
+/// Рисует небо. `covered` – места, поверх которых потом ляжет текст: подписи объектов туда не попадут.
+pub fn draw(buffer: &mut Buffer, area: Rect, eye: &SkyEye, view: &View, names: bool, covered: &[Strip]) {
     let center = eye.center(view);
     let column = eye.field() / area.width.max(1) as f64;
     // Клетка вдвое выше своей ширины.
@@ -205,15 +209,20 @@ pub fn draw(buffer: &mut Buffer, area: Rect, eye: &SkyEye, view: &View, names: b
         return;
     }
     // Подпись ставим, только если она не закроет другой объект или другую подпись. Прицел важнее всех.
-    let cells: Vec<_> = things.iter().filter_map(|thing| Some((cell(thing.at)?, &thing.name))).collect();
-    let mut taken: Vec<(u16, u16, u16)> = cells.iter().map(|((x, y), _)| (*y, *x, *x)).collect();
+    let mut cells: Vec<_> = things.iter().filter_map(|thing| Some((cell(thing.at)?, &thing.name))).collect();
+    // Сам объект под текстом не виден, значит, и подписывать нечего.
+    cells.retain(|((x, y), _)| !covered.iter().any(|(row, from, to)| row == y && (from..=to).contains(&x)));
+    let mut taken: Vec<Strip> = cells.iter().map(|((x, y), _)| (*y, *x, *x)).collect();
+    taken.extend(covered);
     let (first, rest): (Vec<_>, Vec<_>) = cells.iter().partition(|(place, _)| Some(*place) == aimed);
     for ((x, y), name) in first.into_iter().chain(rest) {
         let start = if Some((x, y)) == aimed { x + 3 } else { x + 2 };
         let end = start + name.chars().count() as u16;
         let free = taken.iter().all(|(row, from, to)| *row != y || end < *from || start > *to + 1);
         if free && end <= area.right() {
-            buffer.set_string(start, y, name.as_str(), Style::new().fg(Color::DarkGray));
+            // Вокруг подписи по пустой клетке, иначе звезда рядом сойдёт за точку в имени.
+            let label = if end < area.right() { format!(" {name} ") } else { format!(" {name}") };
+            buffer.set_string(start - 1, y, label, Style::new().fg(Color::DarkGray));
             taken.push((y, start, end - 1));
         }
     }
