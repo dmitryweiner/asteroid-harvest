@@ -14,7 +14,9 @@ fn main() {
     let worlds = args.next().unwrap_or(6) as u64;
     let days = args.next().unwrap_or(180);
     let goals = [Good::Iron, Good::Nickel, Good::Hydrocarbons, Good::Methane, Good::Water];
-    println!("Заработано за {days} сут, тыс. кр (рейсов/поломок); † – задохнулся");
+    println!(
+        "Заработано за {days} сут, тыс. кр (рейсов/поломок/нападений); † – задохнулся, ☠ – убили пираты"
+    );
     println!("{:>5}  {}", "мир", goals.map(|good| format!("{:>18}", format!("{good:?}"))).join(""));
     let rows: Vec<Vec<String>> = std::thread::scope(|scope| {
         let runs: Vec<_> = (0..worlds)
@@ -25,9 +27,16 @@ fn main() {
                         .map(|goal| {
                             let mut bot = Sensible { goal: *goal };
                             let result = play(seed, days, |world, view| bot.act(world, view));
-                            let mark = if result.alive { "" } else { "†" };
+                            let mark = match (result.alive, result.killed) {
+                                (true, _) => "",
+                                (_, true) => "☠",
+                                _ => "†",
+                            };
                             let money = result.earned as f64 / 1000.0;
-                            format!("{mark}{money:.0} ({}/{})", result.trips, result.breakdowns)
+                            format!(
+                                "{mark}{money:.0} ({}/{}/{})",
+                                result.trips, result.breakdowns, result.raids
+                            )
                         })
                         .collect();
                     row.push(format!("ленивый: {}", play(seed, days, lazy).days));

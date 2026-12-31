@@ -5,6 +5,7 @@ use crate::base::{Base, breath_days};
 use crate::ceres::Warehouse;
 use crate::charts::Chart;
 use crate::goods::Good;
+use crate::pirates::RaidView;
 use crate::reports::Report;
 use crate::rocks::RockId;
 use crate::ships::{Location, Place, ShipId, ShipKind};
@@ -15,6 +16,10 @@ use crate::world::{ProspectorId, World};
 pub struct View {
     pub time: Time,
     pub alive: bool,
+    /// Погиб от рук пиратов, а не задохнулся.
+    pub killed: bool,
+    /// Нападение, о котором старатель знает.
+    pub raid: Option<RaidView>,
     pub money: i64,
     pub debt: i64,
     /// Когда прилетит сосед, если его позвали.
@@ -45,6 +50,8 @@ pub enum EchoKind {
     Ship(ShipId),
     /// Сосед, который летит на сигнал бедствия.
     Neighbour,
+    /// Корабль без позывных.
+    Stranger,
 }
 
 #[derive(Clone, Debug)]
@@ -130,6 +137,8 @@ impl World {
         View {
             time: self.time,
             alive: who.alive,
+            killed: who.danger.killed,
+            raid: self.raid_view(owner),
             money: who.money,
             debt: who.debt,
             help_at: who.help_at,
@@ -163,6 +172,7 @@ impl World {
         let mut echoes: Vec<Echo> = rocks
             .chain(ships)
             .chain(neighbour)
+            .chain(self.raider_on_radar(owner).map(|place| (EchoKind::Stranger, place)))
             .filter(|(_, place)| place.distance(here) <= RADAR_RANGE)
             .map(|(what, place)| Echo { what, place })
             .collect();

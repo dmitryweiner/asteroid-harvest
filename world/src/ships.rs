@@ -182,7 +182,8 @@ impl World {
         name: String,
         place: Place,
     ) -> usize {
-        let id = ShipId(self.ships.len() as u32);
+        // Угнанные из списка пропадают, поэтому длина списка не годится.
+        let id = ShipId(self.ships.iter().map(|ship| ship.id.0 + 1).max().unwrap_or(0));
         self.ships.push(Ship::new(id, owner, kind, name, place));
         self.ships.len() - 1
     }

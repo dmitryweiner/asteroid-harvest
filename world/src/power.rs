@@ -31,6 +31,12 @@ impl World {
             self.run_printer(index);
         }
         if self.ships[index].has_power()
+            && self.ships[index].base.as_ref().is_some_and(|base| base.casting.is_some())
+        {
+            spent += PRINTER_POWER;
+            self.run_casting(index);
+        }
+        if self.ships[index].has_power()
             && self.ships[index].base.as_ref().is_some_and(|base| base.telescope.is_some())
         {
             spent += TELESCOPE_POWER;

@@ -30,9 +30,13 @@ fn sensible_games() -> Vec<Vec<Outcome>> {
 #[test]
 fn sensible_bot_survives_and_gets_richer_and_no_good_is_always_the_best() {
     let games = sensible_games();
+    // Пираты иногда побеждают: бот к пульту почти не подходит.
+    let killed = games.iter().flatten().filter(|outcome| outcome.killed).count();
+    assert!(killed * 6 <= games.len() * GOALS.len(), "пираты убили {killed}");
+    assert!(games.iter().flatten().any(|outcome| outcome.raids > 0));
     let mut best = Vec::new();
     for (seed, outcomes) in games.iter().enumerate() {
-        assert!(outcomes.iter().all(|outcome| outcome.alive), "мир {seed}: {outcomes:?}");
+        assert!(outcomes.iter().all(|outcome| outcome.alive || outcome.killed), "мир {seed}: {outcomes:?}");
         // Не повезти может с любым сырьём, но не со всеми сразу.
         let profitable = outcomes.iter().filter(|outcome| outcome.earned > 0).count();
         assert!(profitable >= 3, "мир {seed}: {outcomes:?}");

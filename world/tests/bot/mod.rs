@@ -12,6 +12,9 @@ const LOOK_EVERY: Time = 6 * HOUR;
 #[derive(Debug)]
 pub struct Outcome {
     pub alive: bool,
+    /// Погиб в бою с пиратами.
+    pub killed: bool,
+    pub raids: usize,
     pub days: i64,
     pub earned: i64,
     pub trips: usize,
@@ -21,11 +24,13 @@ pub struct Outcome {
 /// Кто играет: называет себя и раз в шесть часов отдаёт команды.
 pub fn play(seed: u64, days: i64, mut act: impl FnMut(&mut World, &View)) -> Outcome {
     let mut world = World::new(seed);
-    let mut outcome = Outcome { alive: true, days, earned: 0, trips: 0, breakdowns: 0 };
+    let mut outcome =
+        Outcome { alive: true, killed: false, raids: 0, days, earned: 0, trips: 0, breakdowns: 0 };
     while world.time() < days * DAY {
         let view = world.view(ME);
         if !view.alive {
             outcome.alive = false;
+            outcome.killed = view.killed;
             outcome.days = world.time() / DAY;
             break;
         }
@@ -37,6 +42,7 @@ pub fn play(seed: u64, days: i64, mut act: impl FnMut(&mut World, &View)) -> Out
             match event.news {
                 News::Sold { .. } => outcome.trips += 1,
                 News::Broken { .. } => outcome.breakdowns += 1,
+                News::StrangerBrakes { .. } | News::Ambushed { .. } => outcome.raids += 1,
                 _ => {}
             }
         }
@@ -94,6 +100,14 @@ impl Sensible {
                     send(world, Command::Repair { ship: ship.id, node });
                 }
             }
+        }
+        if view.base.slugs <= 6 {
+            send(world, Command::CastSlugs);
+        }
+        // Без железа не отлить болванок и не напечатать запчасть.
+        let iron = hold[Good::Iron] + view.warehouse.goods[Good::Iron];
+        if iron < Mass::kg(50) && view.money > 10_000 {
+            send(world, Command::Buy(Purchase::Good(Good::Iron, Mass::tons(1))));
         }
         if let Some(node) = self.wanted_part(view) {
             send(world, Command::Print(node));

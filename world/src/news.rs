@@ -167,6 +167,79 @@ pub enum News {
     Surveyed {
         found: i64,
     },
+    /// Церера предупреждает: скоро начнутся нападения.
+    PirateNotice,
+    /// Обзор неба заметил холодный камень, которого нет в каталоге, и он летит сюда.
+    ColdRock {
+        arrive: Time,
+    },
+    /// Радар видит корабль без позывных.
+    StrangerSeen {
+        arrive: Time,
+    },
+    /// Он зажёг факел.
+    StrangerBrakes {
+        arrive: Time,
+    },
+    TargetConfirmed,
+    Lasers {
+        shots: i64,
+        hits: i64,
+    },
+    Slug {
+        hit: bool,
+    },
+    /// Выстрел в упор задел свой узел.
+    HitOurselves {
+        node: Node,
+    },
+    TheyHit {
+        node: Node,
+    },
+    /// Пираты передумали.
+    RaidFled,
+    /// Модуль улетел раньше, чем они добрались.
+    RaidOutrun,
+    Boarding {
+        until: Time,
+    },
+    /// Старатель отдал груз сам.
+    Yielded {
+        cargo: Stock,
+    },
+    /// Груз отняли.
+    Plundered {
+        cargo: Stock,
+    },
+    LootDropped {
+        cargo: Stock,
+    },
+    Captured {
+        money: i64,
+    },
+    Killed,
+    /// Отлиты болванки.
+    Cast {
+        slugs: i64,
+    },
+    /// Рядом с комбайном тормозит кто-то без позывных.
+    Ambushed {
+        ship: ShipId,
+    },
+    AmbushEscaped {
+        ship: ShipId,
+    },
+    AmbushRepelled {
+        ship: ShipId,
+    },
+    Robbed {
+        ship: ShipId,
+        cargo: Stock,
+    },
+    /// Комбайн угнали. Его самого больше нет, осталось имя.
+    Stolen {
+        name: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
