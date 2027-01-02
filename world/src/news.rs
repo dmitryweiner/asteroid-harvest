@@ -2,13 +2,13 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::ceres::Purchase;
+use crate::ceres::{Purchase, Warehouse};
 use crate::charts::Body;
 use crate::flight::Drive;
 use crate::goods::{Good, Node, Stock};
 use crate::pirates::Threat;
 use crate::rocks::{RockId, RockKind};
-use crate::ships::{Place, Ship, ShipId, ShipKind};
+use crate::ships::{Place, Ship, ShipId, ShipKind, Upgrade};
 use crate::units::{Mass, Time};
 use crate::world::{ProspectorId, World};
 
@@ -134,6 +134,29 @@ pub enum News {
         drive: Drive,
         paid: i64,
         refund: i64,
+    },
+    /// К первому двигателю поставили второй.
+    EngineAdded {
+        ship: ShipId,
+        drive: Drive,
+        paid: i64,
+    },
+    Upgraded {
+        ship: ShipId,
+        what: Upgrade,
+        paid: i64,
+    },
+    /// Груз и запчасти перешли с корабля на корабль.
+    Transferred {
+        from: ShipId,
+        to: ShipId,
+        cargo: Warehouse,
+    },
+    /// Корабль повернул назад.
+    TurnedBack {
+        ship: ShipId,
+        to: Place,
+        arrive: Time,
     },
     Introduced {
         ship: ShipId,

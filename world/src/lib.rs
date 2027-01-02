@@ -19,6 +19,8 @@ mod reports;
 mod rocks;
 mod ships;
 mod sos;
+mod transfer;
+mod turn;
 mod units;
 mod view;
 mod wear;
@@ -30,7 +32,7 @@ pub use base::{
 pub use ceres::{Purchase, Warehouse, fuel_cents, propellant_cents};
 pub use charts::{Body, Chart, Look, Search, Watch};
 pub use command::{Command, Refusal};
-pub use flight::{Drive, Flight, Leg, flight, travel_time};
+pub use flight::{Brake, Drive, Flight, Leg, flight, travel_time};
 pub use goods::{Good, Node, Parts, Stock};
 pub use news::{Event, Failure, News};
 pub use orders::{
@@ -39,7 +41,8 @@ pub use orders::{
 pub use pirates::{Defence, Guard, RaidPhase, RaidView, Threat};
 pub use reports::Report;
 pub use rocks::{Rock, RockId, RockKind};
-pub use ships::{Location, Place, Ship, ShipId, ShipKind};
+pub use ships::{Location, Place, Ship, ShipId, ShipKind, Spare, Upgrade, Upgrades};
+pub use turn::TurnBack;
 pub use units::{DAY, HOUR, MINUTE, Mass, Point, Time};
 pub use view::{Echo, EchoKind, RockView, ShipView, View};
 pub use wear::Wear;

@@ -196,7 +196,7 @@ impl Sensible {
         if ship.report.task.is_some() {
             return;
         }
-        let order = |order| Command::Order { ship: ship.id, order, repeat: false };
+        let order = |order| Command::Order { ship: ship.id, order, repeat: false, drive: None };
         let home = Order::Fly { to: Destination::Home };
         if !ship.home {
             if *place == Place::Ceres {

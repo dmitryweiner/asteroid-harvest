@@ -403,6 +403,11 @@ impl App {
             Choice::Tweak(command) => {
                 self.command(command);
             }
+            Choice::Apply(command) => {
+                if self.command(command) {
+                    self.menus.pop();
+                }
+            }
             Choice::Show(rock) => {
                 self.menus.clear();
                 self.radar.open = false;
@@ -561,6 +566,40 @@ mod tests {
         let (page, _) = app.menus.last().unwrap().clone();
         let menu = menu::build(&page, &app.game, &app.settings);
         assert!(!menu.items.iter().any(|item| item.label.contains("Слить")), "сливать больше нечего");
+    }
+
+    #[test]
+    fn departed_ship_can_be_called_back() {
+        let mut app = app();
+        type_keys(&mut app, "s");
+        for text in ["YOLO812", "Лететь", "На Цереру", "Выполнять"] {
+            pick(&mut app, text);
+        }
+        app.game.speed = 2;
+        app.advance(Duration::from_secs(5));
+        type_keys(&mut app, "s");
+        pick(&mut app, "YOLO812");
+        pick(&mut app, "Вернуться назад (передумать можно 3");
+        app.game.speed = 3;
+        app.advance(Duration::from_secs(5));
+        assert_eq!(app.game.view().ships[1].report.location, app.game.view().module().report.location);
+    }
+
+    #[test]
+    fn parts_and_cargo_are_handed_over_from_the_keyboard() {
+        let mut app = app();
+        type_keys(&mut app, "m");
+        for text in ["Перегрузить на YOLO812", "Метан", "2 т"] {
+            pick(&mut app, text);
+        }
+        assert_eq!(app.game.view().ships[1].report.hold[world::Good::Methane], world::Mass::tons(2));
+        assert_eq!(app.menus.len(), 2, "можно сразу перегрузить что-нибудь ещё");
+        app.menus.clear();
+        type_keys(&mut app, "s");
+        for text in ["YOLO812", "Перегрузить на модуль", "Метан", "Всё"] {
+            pick(&mut app, text);
+        }
+        assert!(app.game.view().ships[1].report.hold.is_empty());
     }
 
     #[test]
@@ -785,7 +824,7 @@ mod tests {
             app.settings.volume = volume;
             let ship = app.game.view().ships[1].id;
             let order = Order::Fly { to: Destination::Ceres };
-            app.game.execute(Command::Order { ship, order, repeat: false }).unwrap();
+            app.game.execute(Command::Order { ship, order, repeat: false, drive: None }).unwrap();
             app.game.speed = 2;
             app.advance(Duration::from_secs(1));
             app.cue

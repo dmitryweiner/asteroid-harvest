@@ -1,6 +1,7 @@
 //! Сценарии: несколько правил сразу, как в настоящей игре.
 
 mod engines;
+mod fitting;
 mod help;
 mod knowledge;
 mod living;
@@ -8,6 +9,7 @@ mod piracy;
 mod trade;
 mod trips;
 mod trouble;
+mod turning;
 
 use crate::*;
 
@@ -56,7 +58,7 @@ pub fn run_days(world: &mut World, days: i64) -> Vec<Event> {
 
 pub fn order(world: &mut World, ship: usize, order: Order, repeat: bool) {
     let ship = world.ships[ship].id;
-    world.execute(ME, Command::Order { ship, order, repeat }).unwrap();
+    world.execute(ME, Command::Order { ship, order, repeat, drive: None }).unwrap();
 }
 
 /// Железо-никелевый астероид неподалёку от дома.

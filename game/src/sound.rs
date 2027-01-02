@@ -60,9 +60,10 @@ impl Cue {
         };
         Some(match news {
             News::Accepted { .. } => Cue::Accepted,
-            News::Departed { .. } => Cue::Launch,
+            News::Departed { .. } | News::TurnedBack { .. } => Cue::Launch,
             News::Arrived { .. } => Cue::Landing,
             News::Refueled { .. }
+            | News::Transferred { .. }
             | News::Drained { .. }
             | News::Loaded { .. }
             | News::Unloaded { .. }
@@ -76,6 +77,8 @@ impl Cue {
             | News::Charged { .. }
             | News::Helped { .. }
             | News::Printed { .. }
+            | News::EngineAdded { .. }
+            | News::Upgraded { .. }
             | News::Refitted { .. } => Cue::Done,
             News::HelpComing { .. }
             | News::HelpCame

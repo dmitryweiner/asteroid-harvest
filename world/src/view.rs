@@ -9,7 +9,7 @@ use crate::goods::Good;
 use crate::pirates::RaidView;
 use crate::reports::Report;
 use crate::rocks::RockId;
-use crate::ships::{Location, Place, ShipId, ShipKind};
+use crate::ships::{Location, Place, ShipId, ShipKind, Spare, Upgrades};
 use crate::units::{Mass, Point, Time};
 use crate::world::{ProspectorId, World};
 
@@ -69,6 +69,9 @@ pub struct ShipView {
     pub kind: ShipKind,
     pub name: String,
     pub drive: Drive,
+    /// Второй двигатель, если он есть.
+    pub spare: Option<Spare>,
+    pub upgrades: Upgrades,
     pub in_touch: bool,
     /// Стоит рядом с модулем.
     pub home: bool,
@@ -127,6 +130,8 @@ impl World {
                 kind: ship.kind,
                 name: ship.name.clone(),
                 drive: ship.drive,
+                spare: ship.spare.clone(),
+                upgrades: ship.upgrades,
                 in_touch: self.in_touch(index),
                 home: self.is_home(index),
                 excess: self.excess_cargo(index).filter(|_| self.in_touch(index)),

@@ -922,7 +922,7 @@ mod tests {
             let mut game = Game::new(seed);
             let ship = game.view().ships[1].id;
             let order = Order::Fly { to: Destination::Ceres };
-            game.execute(Command::Order { ship, order, repeat: false }).unwrap();
+            game.execute(Command::Order { ship, order, repeat: false, drive: None }).unwrap();
             for _ in 0..200 * DAY / HOUR {
                 for _ in 0..HOUR {
                     game.world.tick();

@@ -6,7 +6,7 @@ use crate::balance::*;
 use crate::base::Base;
 use crate::charts::Search;
 use crate::flight::{Drive, Leg};
-use crate::goods::{Parts, Stock};
+use crate::goods::{Node, Parts, Stock};
 use crate::orders::Task;
 use crate::reports::Report;
 use crate::rocks::RockId;
@@ -39,6 +39,50 @@ pub enum Location {
     Flying(Leg),
 }
 
+/// Второй двигатель. Сейчас не работает, но может заменить первый.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Spare {
+    pub drive: Drive,
+    pub wear: Wear,
+}
+
+/// Чем можно дополнить комбайн.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Upgrade {
+    Hold,
+    Tank,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Upgrades {
+    pub hold: bool,
+    pub tank: bool,
+}
+
+impl Upgrades {
+    pub fn has(self, what: Upgrade) -> bool {
+        match what {
+            Upgrade::Hold => self.hold,
+            Upgrade::Tank => self.tank,
+        }
+    }
+
+    fn mass(self) -> Mass {
+        let hold = if self.hold { EXTRA_HOLD_MASS } else { Mass::ZERO };
+        hold + if self.tank { EXTRA_TANK_MASS } else { Mass::ZERO }
+    }
+
+    /// Сколько груза входит в трюм комбайна.
+    pub fn hold_capacity(self) -> Mass {
+        if self.hold { HARVESTER_HOLD + EXTRA_HOLD } else { HARVESTER_HOLD }
+    }
+
+    /// Сколько топлива входит в баки комбайна.
+    pub fn tank_capacity(self) -> Mass {
+        if self.tank { HARVESTER_TANK + EXTRA_TANK } else { HARVESTER_TANK }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Ship {
     pub id: ShipId,
@@ -49,6 +93,10 @@ pub struct Ship {
     pub location: Location,
     #[serde(default)]
     pub drive: Drive,
+    #[serde(default)]
+    pub spare: Option<Spare>,
+    #[serde(default)]
+    pub upgrades: Upgrades,
     /// Горючее в баках комбайна, а у ионного и термоядерного – вода. Модуль летает на том, что лежит у него на складе.
     pub propellant: Mass,
     /// Трюм комбайна или склад модуля.
@@ -78,6 +126,8 @@ impl Ship {
             name,
             location: Location::At(place),
             drive: Drive::Methane,
+            spare: None,
+            upgrades: Upgrades::default(),
             propellant: Mass::ZERO,
             hold: Stock::default(),
             parts: Parts::default(),
@@ -116,7 +166,8 @@ impl Ship {
             ShipKind::Harvester => HARVESTER_DRY,
             ShipKind::Module => MODULE_DRY,
         };
-        hull + engine_mass(self.drive)
+        let spare = self.spare.as_ref().map_or(Mass::ZERO, |spare| engine_mass(spare.drive));
+        hull + engine_mass(self.drive) + spare + self.upgrades.mass()
     }
 
     pub fn cargo_mass(&self) -> Mass {
@@ -130,8 +181,37 @@ impl Ship {
     /// Сколько ещё поместится в трюм. Склад модуля не ограничен.
     pub fn room(&self) -> Mass {
         match self.kind {
-            ShipKind::Harvester => (HARVESTER_HOLD - self.cargo_mass()).or_zero(),
+            ShipKind::Harvester => (self.upgrades.hold_capacity() - self.cargo_mass()).or_zero(),
             ShipKind::Module => Mass::tons(1_000_000),
+        }
+    }
+
+    /// Стоит ли на корабле такой двигатель, работает он сейчас или нет.
+    pub fn has_drive(&self, drive: Drive) -> bool {
+        self.drive == drive || self.spare.as_ref().is_some_and(|spare| spare.drive == drive)
+    }
+
+    /// Переключается на этот двигатель, если он есть. Износ у каждого свой.
+    pub(crate) fn use_drive(&mut self, drive: Drive) {
+        if self.drive != drive
+            && let Some(spare) = self.spare.as_mut().filter(|spare| spare.drive == drive)
+        {
+            std::mem::swap(&mut self.drive, &mut spare.drive);
+            std::mem::swap(&mut self.nodes[Node::Engine as usize], &mut spare.wear);
+        }
+    }
+
+    /// Двигатель, на котором дорога домой дешевле.
+    pub(crate) fn thrifty_drive(&self) -> Drive {
+        if self.has_drive(Drive::Ion) { Drive::Ion } else { self.drive }
+    }
+
+    /// Есть ли на корабле исправный реактор: на стоянке он даёт ток.
+    pub(crate) fn has_reactor(&self) -> bool {
+        match &self.spare {
+            _ if self.drive == Drive::Fusion => self.works(Node::Engine),
+            Some(spare) if spare.drive == Drive::Fusion => !spare.wear.broken,
+            _ => false,
         }
     }
 

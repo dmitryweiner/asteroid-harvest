@@ -7,6 +7,7 @@ use world::{
 };
 
 use crate::format::*;
+use crate::menu::picked;
 use crate::planets;
 use crate::settings::Settings;
 
@@ -301,6 +302,9 @@ pub fn refusal(why: Refusal) -> &'static str {
         Refusal::NoPart => "Нужной запчасти рядом нет",
         Refusal::NotTogether => "Корабль слишком далеко",
         Refusal::NotOnCeres => "Для этого надо быть на Церере",
+        Refusal::WrongFuel => "Вместе ставят только ионный и термоядерный: оба на воде",
+        Refusal::NoWayBack => "Поздно: топлива на возврат уже не хватит",
+        Refusal::NoRoom => "Не помещается, трюм полон",
         Refusal::Nothing => "Брать нечего",
         Refusal::AlreadyCalled => "Сосед уже летит, быстрее не сможет",
         Refusal::NoTarget => "Стрелять не в кого",
@@ -469,6 +473,26 @@ fn phrase(view: &View, time: Time, news: &News) -> (String, String, Tone) {
             let text = format!("{name}: двигатель теперь {}, {}{back}{joke}", engine(*drive), money(*paid));
             (ceres(), text, Good)
         }
+        News::EngineAdded { ship, drive, paid } => {
+            let name = from(*ship);
+            let text = format!("{name}: поставили второй двигатель, {}, {}", engine(*drive), money(*paid));
+            (ceres(), text, Good)
+        }
+        News::Upgraded { ship, what, paid } => {
+            let text = format!("{}: поставили {}, {}", from(*ship), upgrade(*what), money(*paid));
+            (ceres(), text, Good)
+        }
+        News::Transferred { from: giver, to, cargo } => {
+            let text = match is_module(*to) {
+                true => format!("Отдал на склад {}", picked(cargo)),
+                false => format!("Перегрузил {}: {}", to_whom(view, *to), picked(cargo)),
+            };
+            (from(*giver), text, Calm)
+        }
+        News::TurnedBack { ship, to, arrive } => {
+            let to = toward(view, *to, is_module(*ship));
+            (from(*ship), format!("Поворачиваю обратно {to}, буду через {}", duration(arrive - time)), Calm)
+        }
         News::Introduced { ship } => {
             let name = from(*ship);
             (name.clone(), format!("Здравствуйте. Я {name}, исправен, вежлив и ещё никого тут не знаю"), Good)
@@ -604,6 +628,10 @@ fn phrase(view: &View, time: Time, news: &News) -> (String, String, Tone) {
         News::Surveyed { found: 0 } => (telescope(), "Обзор закончен, ничего нового".into(), Calm),
         News::Surveyed { found } => (telescope(), format!("Обзор закончен, новых камней: {found}"), Good),
     }
+}
+
+fn to_whom(view: &View, id: ShipId) -> String {
+    view.ship(id).map_or("кому-то".into(), |one| format!("на {}", ship(one)))
 }
 
 fn list_of(cargo: &Stock) -> String {

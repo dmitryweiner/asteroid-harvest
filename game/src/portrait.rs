@@ -8,7 +8,6 @@ use std::time::Duration;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Color;
-use world::balance::{HARVESTER_HOLD, HARVESTER_TANK};
 use world::{
     Drive, Good, Leg, Location, Mass, Node, Order, Place, Processor, ShipKind, ShipView, Stock, Time, View,
     fuel_in,
@@ -116,7 +115,10 @@ fn moment(view: &View, ship: &ShipView) -> Time {
 fn stage(leg: &Leg, now: Time) -> Doing {
     // На коротком перелёте разгон – половина пути, а у ионного двигателя так всегда.
     let burn = leg.thrust.min((leg.arrive - leg.depart) / 2);
-    if now - leg.depart < burn {
+    if now < leg.depart {
+        // Повернул назад и ещё гасит прежнюю скорость.
+        Doing::Braking
+    } else if now - leg.depart < burn {
         Doing::SpeedingUp
     } else if leg.arrive - now <= burn {
         Doing::Braking
@@ -199,11 +201,12 @@ pub fn draw(buffer: &mut Buffer, area: Rect, size: Size, view: &View, ship: &Shi
     let module = ship.kind == ShipKind::Module;
 
     let count = |letter| size.art(ship.kind).flat_map(str::chars).filter(|one| *one == letter).count();
-    let cargo = if module { Vec::new() } else { filling(&report.hold, HARVESTER_HOLD, count('C')) };
+    let cargo =
+        if module { Vec::new() } else { filling(&report.hold, ship.upgrades.hold_capacity(), count('C')) };
     let (fuel, tank) = if module {
         (fuel_in(ship.drive, &report.hold), Mass::tons(40))
     } else {
-        (report.propellant, HARVESTER_TANK)
+        (report.propellant, ship.upgrades.tank_capacity())
     };
     let tanks = count('F');
     let fuel_cells =
@@ -292,7 +295,9 @@ pub fn draw(buffer: &mut Buffer, area: Rect, size: Size, view: &View, ship: &Shi
 /// Что лежит в трюме и баках, для подписи к крупному рисунку.
 pub fn load(ship: &ShipView) -> String {
     match ship.kind {
-        ShipKind::Harvester => format!("баки {} из {}", mass(ship.report.propellant), mass(HARVESTER_TANK)),
+        ShipKind::Harvester => {
+            format!("баки {} из {}", mass(ship.report.propellant), mass(ship.upgrades.tank_capacity()))
+        }
         ShipKind::Module if ship.drive.burns_water() => {
             format!("воды {}", mass(fuel_in(ship.drive, &ship.report.hold)))
         }
@@ -320,7 +325,7 @@ mod tests {
     fn game_with(order: Order, hours: i64) -> Game {
         let mut game = Game::new(812);
         let ship = game.view().ships[1].id;
-        game.execute(Command::Order { ship, order, repeat: false }).unwrap();
+        game.execute(Command::Order { ship, order, repeat: false, drive: None }).unwrap();
         for _ in 0..hours * HOUR {
             game.world.tick();
         }

@@ -3,7 +3,7 @@
 use crate::flight::Drive;
 use crate::goods::{Good, Node};
 use crate::rocks::RockKind;
-use crate::ships::ShipKind;
+use crate::ships::{ShipKind, Upgrade};
 use crate::units::{DAY, HOUR, MINUTE, Mass, Time};
 
 // --- Место действия ---
@@ -89,6 +89,40 @@ pub const fn engine_mass(drive: Drive) -> Mass {
         Drive::Fusion => Mass::tons(3),
     }
 }
+
+/// Скорость истечения, м/с. Из неё и из тяги получается расход в `thruster`.
+pub const fn exhaust(drive: Drive) -> i64 {
+    match drive {
+        Drive::Methane => 3_700,
+        Drive::Ion => 30_000,
+        Drive::Fusion => 50_000,
+    }
+}
+
+/// Крейсерская скорость, м/с. Ионный до неё не разгоняется никогда.
+pub const fn cruise_speed(drive: Drive) -> i64 {
+    match drive {
+        Drive::Methane => CRUISE_SPEED,
+        Drive::Ion | Drive::Fusion => 5_000,
+    }
+}
+
+/// Дополнительный трюм и дополнительные баки: сколько входит, сколько весят сами и почём.
+pub const EXTRA_HOLD: Mass = Mass::tons(10);
+pub const EXTRA_HOLD_MASS: Mass = Mass::tons(1);
+pub const EXTRA_TANK: Mass = Mass::tons(25);
+pub const EXTRA_TANK_MASS: Mass = Mass::kg(1250);
+pub const fn upgrade_price(what: Upgrade) -> i64 {
+    match what {
+        Upgrade::Hold => 40_000,
+        Upgrade::Tank => 25_000,
+    }
+}
+
+/// Возвращаться медленнее, чем на такой доле обычной скорости, корабль не станет: одна `n`-я.
+pub const SLOWEST_RETURN: i64 = 4;
+/// Сколько суток дыхания модуль не тратит на возврат.
+pub const RETURN_BREATH_DAYS: i64 = 30;
 
 /// Запас воды сверх расчёта, %: за месяцы пути и дом, и цель успевают уйти дальше, чем ждали.
 pub const WATER_RESERVE: i64 = 10;

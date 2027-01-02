@@ -8,8 +8,9 @@ use crate::flight::Drive;
 use crate::goods::{Good, Node, Parts, Stock};
 use crate::news::News;
 use crate::orders::{Destination, Order, Task, pour_back};
-use crate::ships::{Place, ShipKind};
+use crate::ships::{Place, ShipKind, Spare, Upgrade};
 use crate::units::Mass;
+use crate::wear::Wear;
 use crate::world::{ProspectorId, World};
 
 /// Что можно заказать на Церере по радио.
@@ -129,7 +130,7 @@ impl World {
         if ship.place() != Some(Place::Ceres) || !self.in_touch(index) {
             return Err(Refusal::NotOnCeres);
         }
-        if ship.drive == drive {
+        if ship.has_drive(drive) {
             return Err(Refusal::Nothing);
         }
         let paid = engine_price(drive);
@@ -155,9 +156,74 @@ impl World {
             ship.propellant = Mass::ZERO;
         }
         ship.drive = drive;
+        if !drive.burns_water() {
+            // Метановому не подходит вода, поэтому второй снимают тоже.
+            ship.spare = None;
+        }
         ship.repair(Node::Engine);
         let id = ship.id;
         self.tell(owner, News::Refitted { ship: id, drive, paid, refund });
+        self.note(index);
+        Ok(())
+    }
+
+    /// Ставит второй двигатель к первому. Оба должны работать на воде: баки у них общие.
+    pub(crate) fn add_engine(&mut self, index: usize, drive: Drive) -> Result<(), Refusal> {
+        let ship = &self.ships[index];
+        let owner = ship.owner;
+        if ship.place() != Some(Place::Ceres) || !self.in_touch(index) {
+            return Err(Refusal::NotOnCeres);
+        }
+        if ship.has_drive(drive) || ship.spare.is_some() {
+            return Err(Refusal::Nothing);
+        }
+        if !ship.drive.burns_water() || !drive.burns_water() {
+            return Err(Refusal::WrongFuel);
+        }
+        let paid = engine_price(drive);
+        let who = &mut self.prospectors[owner.0 as usize];
+        if paid > who.money {
+            return Err(Refusal::NoMoney);
+        }
+        who.money -= paid;
+        if drive == Drive::Fusion {
+            who.danger.hear_of_fusion();
+        }
+        let ship = &mut self.ships[index];
+        ship.spare = Some(Spare { drive, wear: Wear::default() });
+        ship.use_drive(drive);
+        let id = ship.id;
+        self.tell(owner, News::EngineAdded { ship: id, drive, paid });
+        self.note(index);
+        Ok(())
+    }
+
+    /// Дополняет комбайн у причала.
+    pub(crate) fn upgrade(&mut self, index: usize, what: Upgrade) -> Result<(), Refusal> {
+        let ship = &self.ships[index];
+        let owner = ship.owner;
+        if ship.kind != ShipKind::Harvester {
+            return Err(Refusal::WrongShip);
+        }
+        if ship.place() != Some(Place::Ceres) || !self.in_touch(index) {
+            return Err(Refusal::NotOnCeres);
+        }
+        if ship.upgrades.has(what) {
+            return Err(Refusal::Nothing);
+        }
+        let paid = upgrade_price(what);
+        let who = &mut self.prospectors[owner.0 as usize];
+        if paid > who.money {
+            return Err(Refusal::NoMoney);
+        }
+        who.money -= paid;
+        let ship = &mut self.ships[index];
+        match what {
+            Upgrade::Hold => ship.upgrades.hold = true,
+            Upgrade::Tank => ship.upgrades.tank = true,
+        }
+        let id = ship.id;
+        self.tell(owner, News::Upgraded { ship: id, what, paid });
         self.note(index);
         Ok(())
     }
