@@ -730,7 +730,8 @@ fn draw_notice(frame: &mut Frame, area: Rect, app: &App, notice: &Notice) {
         place.width = label.chars().count() as u16;
         zone(app, place, Target::Button(index));
         let style = match index == notice.selected || app.points_at(Target::Button(index)) {
-            true => Style::new().fg(Color::Black).bg(color).bold(),
+            // Не `Black`: жирный чёрный терминал рисует серым.
+            true => Style::new().fg(Color::Indexed(16)).bg(color).bold(),
             false => palette::HOVER,
         };
         frame.render_widget(Span::styled(label, style), place);
@@ -891,13 +892,14 @@ mod tests {
     /// Печатает экран после этих клавиш, для разработки: `>` – Enter, `<` – Esc, `|` – Tab, `^v` – стрелки,
     /// `~` – секунда настоящего времени, `#` – нападение через два часа, `!` – изучить следующий камень и открыть его снимок.
     /// `KEYS='r+~' SIZE=80x24 SEED=812 cargo test -p asteroid-harvest print_screen -- --ignored --nocapture`
-    /// С `SAVE=файл` ещё и записывает партию, которая получилась.
+    /// С `SAVE=файл` ещё и записывает партию, которая получилась, с `WINDOWS=no` окна о важном не открываются.
     #[test]
     #[ignore = "ничего не проверяет, только печатает экран"]
     fn print_screen() {
         let from = |name: &str, or: &str| std::env::var(name).unwrap_or(or.into());
         let (keys, size, seed) = (from("KEYS", ""), from("SIZE", "80x24"), from("SEED", "812"));
         let mut app = App::new(Game::new(seed.parse().unwrap()));
+        app.settings.windows = from("WINDOWS", "yes") == "yes";
         for key in keys.chars() {
             let code = match key {
                 '~' => {

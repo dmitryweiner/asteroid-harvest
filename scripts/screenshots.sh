@@ -15,6 +15,7 @@ mkdir -p "$out"
 cargo build -q
 game=$PWD/target/debug/asteroid-harvest
 only=" $* "
+windows=false
 
 # Столько настоящих секунд. На ×3600 секунда – это час.
 hours() { printf '~%.0s' $(seq "$1"); }
@@ -28,9 +29,10 @@ shot() {
   local name=$1 state=$2
   shift 2
   [[ $only == "  " || $only == *" $name "* ]] || return 0
-  KEYS=$state SAVE=$work/save.json cargo test -q -p asteroid-harvest print_screen -- --ignored >/dev/null
+  # Окна о важном перехватили бы клавиши, поэтому они есть только на своём снимке.
+  KEYS=$state WINDOWS=no SAVE=$work/save.json cargo test -q -p asteroid-harvest print_screen -- --ignored >/dev/null
   # Настройки могли остаться от прежнего снимка.
-  echo '{"volume": "Silence"}' >"$work/settings.json"
+  echo '{"volume": "Silence", "windows": '"$windows"', "mouse": false}' >"$work/settings.json"
   {
     cat <<TAPE
 Output "$work/film.gif"
@@ -73,7 +75,7 @@ name = os.path.basename(source)
 picture.save(os.path.join(out, name), optimize=True)
 if name == "main.png":
     # Тот же пульт с номерами для инструкции: они объяснены под снимком в docs/GUIDE.md.
-    places = [(316, 36), (616, 36), (862, 60), (1040, 60), (700, 468), (1130, 450), (700, 630), (1130, 630), (955, 684)]
+    places = [(316, 36), (616, 36), (862, 60), (1040, 60), (700, 468), (1130, 450), (700, 630), (1130, 630), (975, 684)]
     draw = ImageDraw.Draw(picture)
     font = ImageFont.truetype("/System/Library/Fonts/Menlo.ttc", 19, index=1)
     for number, (x, y) in enumerate(places, 1):
@@ -93,5 +95,7 @@ shot rock "$trip" 'Type "t"' 'Down 5' Enter 'Down 2' Enter
 # Час на ×3600 – секунда, снимок откроется сам.
 shot earth "$trip" 'Type "t"' 'Down 2' Enter 'Down 3' Enter 'Type "5"' 'Sleep 1500ms' 'Type "1"'
 shot saturn "$trip" 'Type "t"' 'Down 2' Enter 'Down 6' Enter 'Type "5"' 'Sleep 1500ms' 'Type "1"'
+shot neighbours "$trip" 'Type "n"' Enter
+windows=true shot notice '' 'Type "c"' 'Up 2' Enter
 shot radar "$trip#4~~~~~~4~~~" 'Type "r"' 'Type "-"'
 shot defence "$trip#4~~~~~~4~~~~3~~~~~~~~" 'Type "b"' Enter
