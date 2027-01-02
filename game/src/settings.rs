@@ -1,6 +1,8 @@
 //! Настройки пульта. Лежат отдельно от сохранения, чтобы пережить старателя.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::{Path, PathBuf};
+#[cfg(not(target_arch = "wasm32"))]
 use std::{fs, io};
 
 use serde::{Deserialize, Serialize};
@@ -76,21 +78,33 @@ impl Settings {
         }
     }
 
+    /// Испорченные настройки – это обычные настройки: из-за них не стоит отказываться играть.
+    pub fn decode(text: &str) -> Settings {
+        serde_json::from_str(text).unwrap_or_default()
+    }
+
+    pub fn encode(&self) -> String {
+        serde_json::to_string_pretty(self).unwrap_or_default()
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Settings {
     /// Файл лежит рядом с сохранением.
     pub fn path(save: &Path) -> PathBuf {
         save.with_file_name("settings.json")
     }
 
-    /// Без файла и с испорченным файлом игра идёт с обычными настройками: из-за них не стоит отказываться играть.
+    /// Без файла игра идёт с обычными настройками.
     pub fn load(path: &Path) -> Settings {
-        fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+        fs::read_to_string(path).map_or_else(|_| Settings::default(), |text| Settings::decode(&text))
     }
 
     pub fn store(&self, path: &Path) -> io::Result<()> {
         if let Some(folder) = path.parent() {
             fs::create_dir_all(folder)?;
         }
-        fs::write(path, serde_json::to_string_pretty(self)?)
+        fs::write(path, self.encode())
     }
 }
 

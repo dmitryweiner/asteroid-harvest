@@ -1,0 +1,62 @@
+name: Web
+
+# Веб-версия. На каждом PR её собирают и проверяют в браузере, а по тегу vX.Y.Z ещё и выкладывают
+# на https://dmitryweiner.github.io/asteroid-harvest/ вместе с остальным релизом.
+#
+# Один раз в настройках репозитория: Pages → Source → GitHub Actions, а в Environments → github-pages разрешить теги v*.
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - id: bindgen
+        run: echo "version=$(scripts/web_bindgen_version.sh)" >> "$GITHUB_OUTPUT"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@${{ steps.bindgen.outputs.version }}
+      - run: scripts/web.sh
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - name: Проверить в браузере
+        run: |
+          mkdir -p "$RUNNER_TEMP/browser"
+          npm install --prefix "$RUNNER_TEMP/browser" --no-save playwright@1
+          npx --prefix "$RUNNER_TEMP/browser" playwright install --with-deps chromium-headless-shell
+          touch "$RUNNER_TEMP/browser/package.json"
+          PLAYWRIGHT="$RUNNER_TEMP/browser" node scripts/web_check.mjs
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: target/web
+
+  deploy:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

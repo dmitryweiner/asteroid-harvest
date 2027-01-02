@@ -1,8 +1,5 @@
 //! Единственное сохранение. Пишется само, а при гибели старателя стирается.
 
-use std::path::{Path, PathBuf};
-use std::{env, fs, io};
-
 use serde::{Deserialize, Serialize};
 
 use crate::game::Game;
@@ -26,67 +23,90 @@ struct Header {
     version: u32,
 }
 
-/// Где лежит сохранение. `ASTEROID_HARVEST_SAVE` позволяет держать его в другом месте, например в тестах.
-pub fn default_path() -> io::Result<PathBuf> {
-    if let Some(path) = env::var_os("ASTEROID_HARVEST_SAVE") {
-        return Ok(path.into());
-    }
-    let data = env::var_os("XDG_DATA_HOME")
-        .or_else(|| env::var_os("APPDATA"))
-        .map(PathBuf::from)
-        .or_else(|| Some(PathBuf::from(env::var_os("HOME")?).join(".local/share")))
-        .ok_or_else(|| io::Error::other("не понять, где хранить сохранение: нет переменной HOME"))?;
-    Ok(data.join("asteroid-harvest").join("save.json"))
+/// Партия текстом: так она лежит и в файле, и в браузере.
+pub fn encode(game: &Game) -> serde_json::Result<String> {
+    serde_json::to_string(&Written { version: VERSION, game })
 }
 
-/// Читает сохранение. `None` – его ещё нет.
-pub fn load(path: &Path) -> io::Result<Option<Game>> {
-    let text = match fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    let broken = |why: String| {
-        // Файл не трогаем: вдруг это чья-то долгая жизнь.
-        io::Error::other(format!("{why}: {}. Уберите этот файл, чтобы начать заново", path.display()))
-    };
-    let header: Header =
-        serde_json::from_str(&text).map_err(|error| broken(format!("сохранение повреждено ({error})")))?;
+/// Читает партию. Ошибка – словами для игрока.
+pub fn decode(text: &str) -> Result<Game, String> {
+    let broken = |error| format!("сохранение повреждено ({error})");
+    let header: Header = serde_json::from_str(text).map_err(broken)?;
     if header.version != VERSION {
-        return Err(broken(format!("сохранение от другой версии игры ({})", header.version)));
+        return Err(format!("сохранение от другой версии игры ({})", header.version));
     }
-    let read: Read =
-        serde_json::from_str(&text).map_err(|error| broken(format!("сохранение повреждено ({error})")))?;
+    let read: Read = serde_json::from_str(text).map_err(broken)?;
     let mut game = read.game;
     // В партии, начатой до соседей, они селятся при первом запуске.
     game.world.enliven();
-    Ok(Some(game))
+    Ok(game)
 }
 
-/// Пишет рядом и подменяет старый файл, чтобы сбой на полпути его не испортил.
-pub fn store(path: &Path, game: &Game) -> io::Result<()> {
-    if let Some(folder) = path.parent() {
-        fs::create_dir_all(folder)?;
+#[cfg(not(target_arch = "wasm32"))]
+pub use file::{default_path, erase, load, store};
+
+#[cfg(not(target_arch = "wasm32"))]
+mod file {
+    use std::io::Write;
+    use std::path::{Path, PathBuf};
+    use std::{env, fs, io};
+
+    use super::{decode, encode};
+    use crate::game::Game;
+
+    /// Где лежит сохранение. `ASTEROID_HARVEST_SAVE` позволяет держать его в другом месте, например в тестах.
+    pub fn default_path() -> io::Result<PathBuf> {
+        if let Some(path) = env::var_os("ASTEROID_HARVEST_SAVE") {
+            return Ok(path.into());
+        }
+        let data = env::var_os("XDG_DATA_HOME")
+            .or_else(|| env::var_os("APPDATA"))
+            .map(PathBuf::from)
+            .or_else(|| Some(PathBuf::from(env::var_os("HOME")?).join(".local/share")))
+            .ok_or_else(|| io::Error::other("не понять, где хранить сохранение: нет переменной HOME"))?;
+        Ok(data.join("asteroid-harvest").join("save.json"))
     }
-    let fresh = path.with_extension("json.new");
-    let file = fs::File::create(&fresh)?;
-    let mut writer = io::BufWriter::new(file);
-    serde_json::to_writer(&mut writer, &Written { version: VERSION, game })?;
-    writer.into_inner().map_err(|error| error.into_error())?.sync_all()?;
-    fs::rename(&fresh, path)
-}
 
-pub fn erase(path: &Path) -> io::Result<()> {
-    match fs::remove_file(path) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-        _ => Ok(()),
+    /// Читает сохранение. `None` – его ещё нет.
+    pub fn load(path: &Path) -> io::Result<Option<Game>> {
+        let text = match fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        // Файл не трогаем: вдруг это чья-то долгая жизнь.
+        let broken = |why| {
+            io::Error::other(format!("{why}: {}. Уберите этот файл, чтобы начать заново", path.display()))
+        };
+        decode(&text).map(Some).map_err(broken)
+    }
+
+    /// Пишет рядом и подменяет старый файл, чтобы сбой на полпути его не испортил.
+    pub fn store(path: &Path, game: &Game) -> io::Result<()> {
+        if let Some(folder) = path.parent() {
+            fs::create_dir_all(folder)?;
+        }
+        let fresh = path.with_extension("json.new");
+        let mut file = fs::File::create(&fresh)?;
+        file.write_all(encode(game)?.as_bytes())?;
+        file.sync_all()?;
+        fs::rename(&fresh, path)
+    }
+
+    pub fn erase(path: &Path) -> io::Result<()> {
+        match fs::remove_file(path) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
     use std::time::Duration;
+    use std::{env, fs};
 
     /// Свой каталог на каждый тест, удаляется в конце.
     struct Folder(PathBuf);

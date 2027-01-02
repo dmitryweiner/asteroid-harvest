@@ -3,10 +3,6 @@
 //! Мелодии короткие и у каждого события свои. Играет их отдельный поток: пульт никогда не ждёт звука, а если играть
 //! не на чем, просто молчит.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{SyncSender, sync_channel};
-use std::thread;
 use std::time::Duration;
 
 use world::{CityNews, Gossip, News, Threat};
@@ -217,36 +213,26 @@ const CALM_GAP: Duration = Duration::from_secs(1);
 
 /// Динамик пульта.
 pub struct Beeper {
-    queue: SyncSender<Cue>,
+    speaker: output::Speaker,
     /// Когда звучал прошлый, от запуска игры.
     last: Option<Duration>,
-    /// Последний звук сыграть не удалось.
-    mute: Arc<AtomicBool>,
 }
 
 impl Beeper {
     pub fn new() -> Beeper {
-        let (queue, tunes) = sync_channel::<Cue>(3);
-        let mute = Arc::new(AtomicBool::new(false));
-        let failed = mute.clone();
-        thread::spawn(move || {
-            for cue in tunes {
-                failed.store(output::play(cue.tune()).is_err(), Ordering::Relaxed);
-            }
-        });
-        Beeper { queue, last: None, mute }
+        Beeper { speaker: output::Speaker::new(), last: None }
     }
 
+    /// Последний звук сыграть не удалось.
     pub fn is_mute(&self) -> bool {
-        self.mute.load(Ordering::Relaxed)
+        self.speaker.is_mute()
     }
 
     /// `now` – сколько времени прошло с запуска.
     pub fn play(&mut self, cue: Cue, now: Duration) {
         if is_due(cue, self.last, now) {
             self.last = Some(now);
-            // Очередь полна – значит, и так слышно достаточно.
-            let _ = self.queue.try_send(cue);
+            self.speaker.play(cue);
         }
     }
 }
@@ -255,9 +241,95 @@ fn is_due(cue: Cue, last: Option<Duration>, now: Duration) -> bool {
     cue.is_alarm() || last.is_none_or(|last| now.saturating_sub(last) >= CALM_GAP)
 }
 
+/// Играет в отдельном потоке: пульт никогда не ждёт звука.
+#[cfg(not(target_arch = "wasm32"))]
+mod thread {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::{SyncSender, sync_channel};
+
+    use super::{Cue, output};
+
+    pub struct Speaker {
+        queue: SyncSender<Cue>,
+        mute: Arc<AtomicBool>,
+    }
+
+    impl Speaker {
+        pub fn new() -> Speaker {
+            let (queue, tunes) = sync_channel::<Cue>(3);
+            let mute = Arc::new(AtomicBool::new(false));
+            let failed = mute.clone();
+            std::thread::spawn(move || {
+                for cue in tunes {
+                    failed.store(output::play(cue.tune()).is_err(), Ordering::Relaxed);
+                }
+            });
+            Speaker { queue, mute }
+        }
+
+        pub fn is_mute(&self) -> bool {
+            self.mute.load(Ordering::Relaxed)
+        }
+
+        pub fn play(&self, cue: Cue) {
+            // Очередь полна – значит, и так слышно достаточно.
+            let _ = self.queue.try_send(cue);
+        }
+    }
+}
+
+/// Браузер: Web Audio. Играть он разрешает только после первого нажатия, до него звука просто нет.
+#[cfg(target_arch = "wasm32")]
+mod output {
+    use wasm_bindgen::JsValue;
+    use web_sys::AudioContext;
+
+    use super::{Cue, level, wave};
+
+    const RATE: u32 = 44_100;
+
+    pub struct Speaker(Option<AudioContext>);
+
+    impl Speaker {
+        pub fn new() -> Speaker {
+            Speaker(None)
+        }
+
+        pub fn is_mute(&self) -> bool {
+            false
+        }
+
+        pub fn play(&mut self, cue: Cue) {
+            // Без звука играть можно, поэтому об ошибке молчим.
+            let _ = self.sound(cue);
+        }
+
+        fn sound(&mut self, cue: Cue) -> Result<(), JsValue> {
+            if self.0.is_none() {
+                self.0 = Some(AudioContext::new()?);
+            }
+            let Some(context) = &self.0 else { return Ok(()) };
+            if context.state() == web_sys::AudioContextState::Suspended {
+                // Ждать разрешения незачем: звук, который опоздал, не нужен.
+                let _ = context.resume()?;
+            }
+            let samples: Vec<f32> = wave(cue.tune(), RATE).into_iter().map(level).collect();
+            let buffer = context.create_buffer(1, samples.len() as u32, RATE as f32)?;
+            buffer.copy_to_channel(&samples, 0)?;
+            let source = context.create_buffer_source()?;
+            source.set_buffer(Some(&buffer));
+            source.connect_with_audio_node(&context.destination())?;
+            source.start()
+        }
+    }
+}
+
 /// Mac и Windows: прямо в звуковую карту.
 #[cfg(any(windows, target_os = "macos"))]
 mod output {
+    pub use super::thread::Speaker;
+
     use std::sync::mpsc::channel;
     use std::time::Duration;
 
@@ -304,8 +376,10 @@ mod output {
 }
 
 /// Остальные системы: через `aplay` из alsa-utils или `play` из sox.
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_arch = "wasm32")))]
 mod output {
+    pub use super::thread::Speaker;
+
     use std::io::Write;
     use std::process::{Command, Stdio};
 
@@ -415,7 +489,7 @@ mod tests {
         for cue in ALL {
             println!("{cue:?}");
             output::play(cue.tune()).unwrap();
-            thread::sleep(Duration::from_millis(400));
+            std::thread::sleep(Duration::from_millis(400));
         }
     }
 }

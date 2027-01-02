@@ -47,8 +47,12 @@ pub(crate) struct City {
     dice: Dice,
     population: i64,
     born: i64,
+    /// Когда о них говорили в последний раз.
+    congratulated: Time,
     /// Сдано с последнего отчёта.
     delivered: Stock,
+    /// Когда был этот отчёт.
+    reported: Time,
     /// Железо, которое ещё не пошло в дело.
     iron: Mass,
     built: i64,
@@ -73,7 +77,9 @@ impl City {
             dice,
             population,
             born: 0,
+            congratulated: now,
             delivered: Stock::default(),
+            reported: now,
             iron: Mass::ZERO,
             built: 0,
             promo: None,
@@ -96,7 +102,8 @@ impl City {
             self.accept(Good::Nickel, iron.part(1, IRON_PER_NICKEL));
         }
         // Новости выходят в разные часы, чтобы не шли подряд.
-        if now % (7 * DAY) == 10 * HOUR && self.born > 0 {
+        if now - self.congratulated >= 7 * DAY && now % DAY == 10 * HOUR && self.born > 0 {
+            self.congratulated = now;
             let count = std::mem::take(&mut self.born);
             news.push(CityNews::Born { count, population: self.population });
         }
@@ -144,7 +151,11 @@ impl World {
         let now = self.time;
         let Some(city) = &mut self.city else { return };
         let news = city.live(now);
-        let report = (now % (30 * DAY) == 12 * HOUR).then(|| std::mem::take(&mut city.delivered));
+        let month = now - city.reported >= 30 * DAY && now % DAY == 12 * HOUR;
+        let report = month.then(|| {
+            city.reported = now;
+            std::mem::take(&mut city.delivered)
+        });
         for who in 0..self.prospectors.len() {
             let owner = self.prospectors[who].id;
             if !self.prospectors[who].alive {
