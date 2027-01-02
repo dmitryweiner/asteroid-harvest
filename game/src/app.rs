@@ -4,14 +4,14 @@ use std::cell::{Cell, RefCell};
 use std::time::Duration;
 
 use ratatui::layout::Rect;
-use world::{Body, Command, Defence, HOUR, News, ProspectorId, RockId, ShipId, Time};
+use world::{Body, Command, Defence, Gossip, HOUR, News, ProspectorId, RockId, ShipId, Time};
 
 use crate::format;
 use crate::game::{Game, Heard, SPEEDS};
 use crate::input::{KeyCode, Mouse};
 use crate::journal::{hidden, refusal};
 use crate::menu::{self, Choice, Page};
-use crate::notice::Notice;
+use crate::notice::{Mood, Notice};
 use crate::planets;
 use crate::radar::RadarEye;
 use crate::settings::Settings;
@@ -186,6 +186,12 @@ impl App {
     /// Разбирает, что случилось в мире.
     fn hear(&mut self) {
         for heard in self.game.take_heard() {
+            if let Heard::News(News::Neighbour { what: Gossip::Gave | Gossip::Thanks { .. }, .. }) = heard
+                && self.notice.as_ref().is_some_and(|notice| notice.mood == Mood::Question)
+            {
+                // Отвечать уже не на что.
+                self.notice = None;
+            }
             if let Heard::News(news) = &heard
                 && self.settings.windows
                 && let Some(notice) = Notice::of(&self.game.view(), self.game.world.time(), news)

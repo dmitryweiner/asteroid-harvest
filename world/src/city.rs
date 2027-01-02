@@ -72,6 +72,8 @@ pub(crate) fn sell_cents(promo: Option<Promo>, good: Good) -> i64 {
 impl City {
     pub(crate) fn new(now: Time, mut dice: Dice) -> City {
         let population = dice.between(CITY_POPULATION.0, CITY_POPULATION.1);
+        // С какой постройки начать: в каждом мире своя очередь.
+        let built = dice.between(0, 99);
         let next_promo = now + dice.between(FIRST_PROMO.0, FIRST_PROMO.1);
         City {
             dice,
@@ -81,7 +83,7 @@ impl City {
             delivered: Stock::default(),
             reported: now,
             iron: Mass::ZERO,
-            built: 0,
+            built,
             promo: None,
             next_promo,
         }

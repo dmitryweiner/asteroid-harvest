@@ -61,7 +61,7 @@ pub fn phrase(news: &CityNews, now: Time) -> (String, Tone) {
             format!("За месяц старатели сдали {}. {tail}", sum(all))
         }
         CityNews::Built { number } => {
-            format!("Из вашего железа: {}", BUILDINGS[*number as usize % BUILDINGS.len()])
+            format!("Из железа старателей: {}", BUILDINGS[*number as usize % BUILDINGS.len()])
         }
         CityNews::Promo(Promo { good: what, percent, until }) => {
             let left = short_duration(until - now);

@@ -169,4 +169,16 @@ mod tests {
         erase(&folder.save()).unwrap();
         assert!(load(&folder.save()).unwrap().is_none());
     }
+
+    /// Настоящая партия из версии 0.6.0: модуль в полёте, соседей и города ещё не было.
+    #[test]
+    fn save_from_an_older_version_opens_and_comes_to_life() {
+        let mut game = decode(include_str!("../testdata/save-0.6.0.json")).unwrap();
+        let view = game.view();
+        assert!((2..=3).contains(&view.neighbours.len()));
+        assert_eq!(view.ships.len(), 2);
+        game.speed = 4;
+        assert!(game.advance(Duration::from_secs(24 * 20)));
+        assert_eq!(decode(&encode(&game).unwrap()).unwrap().world, game.world);
+    }
 }
