@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::balance::*;
+use crate::city::sell_cents;
 use crate::command::Refusal;
 use crate::flight::Drive;
 use crate::goods::{Good, Node, Parts, Stock};
@@ -234,12 +235,16 @@ impl World {
         if mass.is_zero() {
             return;
         }
-        let money = cost_of(mass, price(good).sell);
+        let money = cost_of(mass, sell_cents(self.promo(), good));
         let owner = self.ships[index].owner;
+        if let Some(city) = &mut self.city {
+            city.accept(good, mass);
+        }
         let who = &mut self.prospectors[owner.0 as usize];
         let held = who.debt.min(money / DEBT_SHARE);
         let money = money - held;
         who.debt -= held;
+        who.delivered[good] += mass;
         who.money += money;
         who.danger.hear_of_sale(money + held);
         // Квитанцию присылает Церера, поэтому она приходит, даже если сам корабль молчит.

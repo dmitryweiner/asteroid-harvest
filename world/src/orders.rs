@@ -7,6 +7,7 @@ use crate::base::breath_days;
 use crate::ceres::{Warehouse, cost_of, fuel_cents};
 use crate::flight::{Drive, Flight, Leg, burn_to_arrive_with, flight, intercept};
 use crate::goods::{Good, Node, Stock};
+use crate::neighbours::Aid;
 use crate::news::{Failure, News};
 use crate::rocks::RockId;
 use crate::ships::{Location, Place, ShipId, ShipKind};
@@ -22,6 +23,8 @@ pub enum Destination {
     /// Туда, где корабль в последний раз выходил на связь.
     Ship(ShipId),
     Point(Point),
+    /// Туда, где модуль другого старателя.
+    Prospector(ProspectorId),
 }
 
 /// Куда везти добычу.
@@ -66,6 +69,12 @@ pub enum Order {
         part: Option<Node>,
         fuel: Mass,
     },
+    /// Отвезти соседу со своего склада: в долг или в счёт долга.
+    Deliver {
+        to: ProspectorId,
+        aid: Aid,
+        mass: Mass,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -77,6 +86,8 @@ enum Step {
     Unload,
     TakePart(Option<Node>),
     Help { ship: ShipId, part: Option<Node>, fuel: Mass },
+    TakeAid { aid: Aid, mass: Mass },
+    HandOver { to: ProspectorId, aid: Aid, mass: Mass },
 }
 
 impl Order {
@@ -117,6 +128,13 @@ impl Order {
                 Some(Step::TakePart(part)),
                 Some(Step::Go(Destination::Ship(ship))),
                 Some(Step::Help { ship, part, fuel }),
+                Some(Step::Go(Destination::Home)),
+            ],
+            Order::Deliver { to, aid, mass } => [
+                Some(Step::Go(Destination::Home)),
+                Some(Step::TakeAid { aid, mass }),
+                Some(Step::Go(Destination::Prospector(to))),
+                Some(Step::HandOver { to, aid, mass }),
                 Some(Step::Go(Destination::Home)),
             ],
         };
@@ -303,6 +321,27 @@ impl World {
                     Progress::Failed(Failure::ShipNotFound)
                 }
             }
+            Step::TakeAid { aid, mass } => {
+                if !self.is_home(index) {
+                    return Progress::Failed(Failure::NobodyHome);
+                }
+                let home = self.module_index(self.ships[index].owner);
+                let wanted = mass.min(self.ships[index].room());
+                let taken = aid.take(&mut self.ships[home].hold, wanted);
+                if taken < Mass::kg(1) {
+                    return Progress::Failed(Failure::NothingToLoad);
+                }
+                self.ships[index].hold.add_all(aid.portion(taken));
+                self.report(index, News::Loaded { ship: id });
+                Progress::Finished
+            }
+            Step::HandOver { to, aid, mass } => match self.hand_over_aid(index, to, aid, mass) {
+                Some(mass) => {
+                    self.report(index, News::AidGiven { ship: id, to, aid, mass });
+                    Progress::Finished
+                }
+                None => Progress::Failed(Failure::NeighbourGone),
+            },
         }
     }
 
@@ -379,6 +418,7 @@ impl World {
                 None => Place::Ceres,
             },
             Destination::Point(point) => Place::Void(point),
+            Destination::Prospector(id) => self.ships[self.module_index(id)].bound(),
         }
     }
 
@@ -387,8 +427,19 @@ impl World {
         match place {
             Place::Ceres => Point::CERES,
             Place::Void(point) => point,
-            Place::Rock(id) => self.chart(owner, id).map_or(Point::CERES, |chart| chart.expected(time)),
+            Place::Rock(id) => match self.rock(id).filter(|_| self.is_camp_of_another(owner, place)) {
+                // Сосед сам сообщает, где стоит: каталог тут не нужен.
+                Some(rock) => rock.position(time),
+                None => self.chart(owner, id).map_or(Point::CERES, |chart| chart.expected(time)),
+            },
         }
+    }
+
+    /// Стоит ли там или летит ли туда модуль другого старателя.
+    fn is_camp_of_another(&self, owner: ProspectorId, place: Place) -> bool {
+        self.prospectors
+            .iter()
+            .any(|who| who.id != owner && self.ships[self.module_index(who.id)].bound() == place)
     }
 
     fn go(&mut self, index: usize, to: Destination) -> Progress {
@@ -678,6 +729,8 @@ impl World {
                     cargo += mass.min(room);
                 }
                 Step::Unload => cargo = Mass::ZERO,
+                Step::TakeAid { mass, .. } => cargo += mass.min(room),
+                Step::HandOver { mass, .. } => cargo = (cargo - mass).or_zero(),
                 Step::TakePart(part) => cargo += part.map_or(Mass::ZERO, |_| PART_MASS),
                 Step::Help { part, fuel, .. } => {
                     cargo = (cargo - part.map_or(Mass::ZERO, |_| PART_MASS)).or_zero();
@@ -752,7 +805,11 @@ impl World {
         } else {
             from_home.part(PROPELLANT_PARTS - 1, PROPELLANT_PARTS)
         };
-        let breath_days = breath_days((oxygen - oxygen_burned).or_zero());
+        let given = match order {
+            Order::Deliver { aid, mass, .. } => aid.portion(*mass)[Good::Oxygen],
+            _ => Mass::ZERO,
+        };
+        let breath_days = breath_days((oxygen - oxygen_burned - given).or_zero());
         Some(Estimate { duration: time - self.time + work, fuel, fuel_if_unloaded, from_home, breath_days })
     }
 }

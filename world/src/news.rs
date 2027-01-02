@@ -4,8 +4,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::ceres::{Purchase, Warehouse};
 use crate::charts::Body;
+use crate::city::CityNews;
 use crate::flight::Drive;
 use crate::goods::{Good, Node, Stock};
+use crate::neighbours::{Aid, Gossip};
 use crate::pirates::Threat;
 use crate::rocks::{RockId, RockKind};
 use crate::ships::{Place, Ship, ShipId, ShipKind, Upgrade};
@@ -35,6 +37,8 @@ pub enum Failure {
     TooSlowToFlee,
     /// Того, кого летели выручать, на месте нет.
     ShipNotFound,
+    /// Соседа, которому везли помощь, на месте нет.
+    NeighbourGone,
     RockNotFound,
 }
 
@@ -161,6 +165,20 @@ pub enum News {
     Introduced {
         ship: ShipId,
     },
+    /// Говорит сосед, или говорят о нём.
+    Neighbour {
+        who: ProspectorId,
+        what: Gossip,
+    },
+    /// Комбайн отдал соседу то, что вёз.
+    AidGiven {
+        ship: ShipId,
+        to: ProspectorId,
+        aid: Aid,
+        mass: Mass,
+    },
+    /// Новость с Цереры, добрая.
+    City(CityNews),
     /// Сломался узел. О передатчике такой новости не бывает.
     Broken {
         ship: ShipId,
@@ -306,6 +324,9 @@ pub struct Event {
 impl World {
     /// Старатель узнаёт новость сам или от Цереры.
     pub(crate) fn tell(&mut self, owner: ProspectorId, news: News) {
+        if self.is_neighbour(owner) {
+            return self.overhear(owner, &news);
+        }
         self.events.push(Event { time: self.time, owner, news });
     }
 

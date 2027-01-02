@@ -2,20 +2,22 @@
 
 use ratatui::style::Color;
 use world::balance::{
-    CAST_IRON, CAST_SLUGS, CAST_TIME, EXTRA_HOLD, EXTRA_HOLD_MASS, EXTRA_TANK, EXTRA_TANK_MASS,
+    CAST_IRON, CAST_SLUGS, CAST_TIME, DEBT_TIME, EXTRA_HOLD, EXTRA_HOLD_MASS, EXTRA_TANK, EXTRA_TANK_MASS,
     HARVESTER_HOLD, LASER_ENERGY, LASER_RANGE, PENSION, PRINT_COST, PRINT_TIME, SLUG_RANGE, SOS_BREATH_DAYS,
     SOS_COST, SOS_WAIT, SPECTRUM_RANGE, SURVEY_RANGE, engine_price, price, upgrade_price,
 };
-use world::{BALLAST, Drive, after_processing, ballast_to_throw, fuel_cents, fuel_in, fuel_to_add};
 use world::{
-    Body, Command, DAY, Defence, Depot, Destination, Good, Guard, Location, Look, Mass, Node, Order, Place,
-    Point, Processor, Purchase, RaidPhase, RaidView, RockId, RockKind, RockView, ShipId, ShipKind, ShipView,
-    Upgrade, View, Warehouse, fuel_from_raw, fuel_per_day, propellant_in, raw_for_fuel,
+    Aid, Body, Command, DAY, Debt, Defence, Depot, Destination, Good, Guard, Location, Look, Mass, Node,
+    Order, Place, Point, Processor, ProspectorId, Purchase, RaidPhase, RaidView, RockId, RockKind, RockView,
+    ShipId, ShipKind, ShipView, Upgrade, View, Warehouse, fuel_from_raw, fuel_per_day, propellant_in,
+    raw_for_fuel,
 };
+use world::{BALLAST, Drive, after_processing, ballast_to_throw, fuel_cents, fuel_in, fuel_to_add};
 
 use crate::format::*;
 use crate::game::{Game, ME};
 use crate::journal::days;
+use crate::neighbours;
 use crate::planets;
 use crate::rock_picture;
 use crate::settings::{Settings, Switch, Volume};
@@ -66,6 +68,11 @@ pub enum Page {
     ThrowGood,
     ThrowAmount(Good),
     Sos,
+    /// Соседи, один из них, сколько у него попросить и чем к нему лететь.
+    Neighbours,
+    Neighbour(ProspectorId),
+    Borrow(ProspectorId, Aid),
+    Deliver(ProspectorId, Aid, Mass),
     /// Пушки, дежурный приказ и бой.
     Defence,
     Telescope,
@@ -224,7 +231,7 @@ pub fn build(page: &Page, game: &Game, settings: &Settings) -> Menu {
                     "{:<14} на складе {:>9}, цена {} за тонну",
                     good(what),
                     mass(amount),
-                    money(price(what).sell * 10)
+                    money(view.sell_cents(what) * 10)
                 );
                 menu.open(label, Page::HaulAmount(*ship, what));
             }
@@ -236,7 +243,7 @@ pub fn build(page: &Page, game: &Game, settings: &Settings) -> Menu {
                 menu.say("Этим кислородом вы дышите. Просто напоминаю.");
             }
             for load in loads_for(view, *ship) {
-                let income = money(price(*what).sell * load.whole_kg() / 100);
+                let income = money(view.sell_cents(*what) * load.whole_kg() / 100);
                 let order = Order::Haul { good: *what, amount: load };
                 menu.open(format!("{:>5}   это {income}", mass(load)), Page::Confirm(*ship, order, false));
             }
@@ -360,7 +367,7 @@ pub fn build(page: &Page, game: &Game, settings: &Settings) -> Menu {
                     if load > all || (load == all && what == Good::Oxygen) {
                         continue;
                     }
-                    let income = money(price(what).sell * load.whole_kg() / 100);
+                    let income = money(view.sell_cents(what) * load.whole_kg() / 100);
                     let sell = Command::Sell { good: what, mass: load };
                     menu.add(format!("{} за {income}", amount(what, load)), Choice::Tweak(sell));
                 }
@@ -368,6 +375,10 @@ pub fn build(page: &Page, game: &Game, settings: &Settings) -> Menu {
             menu
         }
         Page::Sos => sos_page(view),
+        Page::Neighbours => neighbours_page(view),
+        Page::Neighbour(id) => neighbour_page(view, *id),
+        Page::Borrow(id, what) => borrow_page(view, *id, *what),
+        Page::Deliver(id, what, mass) => deliver_page(view, *id, *what, *mass),
         Page::Defence => defence_page(view),
         Page::Telescope => telescope_page(view),
         Page::Bodies => bodies_page(view),
@@ -492,6 +503,7 @@ fn describe(order: &Order) -> String {
             Destination::Rock(id) => format!("лететь к {}", rock(*id)),
             Destination::Ship(_) => "лететь к застрявшему".into(),
             Destination::Point(_) => "лететь в пустоту".into(),
+            Destination::Prospector(_) => "лететь к соседу".into(),
         },
         Order::Mine { rock: id, good: what, amount: load, deliver } => {
             let to = if *deliver == Depot::Home { "домой" } else { "на Цереру" };
@@ -501,6 +513,9 @@ fn describe(order: &Order) -> String {
         Order::Collect => "забрать заказ с Цереры".into(),
         Order::CollectSome(pick) => format!("забрать с Цереры {}", picked(pick)),
         Order::Rescue { .. } => "выручить застрявшего".into(),
+        Order::Deliver { aid: what, mass, .. } => {
+            format!("отвезти соседу {} и вернуться", neighbours::aid(*what, *mass))
+        }
     }
 }
 
@@ -927,6 +942,7 @@ fn confirm(game: &Game, view: &View, id: ShipId, order: &Order, repeat: bool, ch
     let Some(one) = view.ship(id) else { return Menu::new("Корабль не найден") };
     let drive = chosen.unwrap_or(one.drive);
     let one = &ShipView { drive, ..one.clone() };
+    let view = &without_aid(view, order);
     let mut menu =
         Menu::new(format!("Приказ для {}", if one.kind == ShipKind::Module { "модуля" } else { ship(one) }));
     menu.say(format!("{}{}.", capitalize(&describe(order)), if repeat { ", и так по кругу" } else { "" }));
@@ -983,6 +999,17 @@ fn confirm(game: &Game, view: &View, id: ShipId, order: &Order, repeat: bool, ch
         }
     }
     menu
+}
+
+/// Каким станет склад, когда с него заберут груз для соседа: на дорогу останется меньше.
+fn without_aid(view: &View, order: &Order) -> View {
+    let mut view = view.clone();
+    if let Order::Deliver { aid: what, mass, .. } = order {
+        for (good, mass) in what.portion(*mass).iter() {
+            view.ships[0].report.hold.take(good, mass);
+        }
+    }
+    view
 }
 
 /// Сколько горючего не хватает на вылет с обратной дорогой.
@@ -1165,7 +1192,7 @@ fn throw_amount(view: &View, what: Good) -> Menu {
     let all = report.hold[what];
     menu.say(format!("На складе {}. Обратно не вернуть. Справа – сколько за это дала бы Церера.", mass(all)));
     let mut add = |label: String, load: Mass, tail: &str| {
-        let income = money(price(what).sell * load.whole_kg() / 100);
+        let income = money(view.sell_cents(what) * load.whole_kg() / 100);
         let throw = Command::Throw { good: what, mass: load };
         menu.add(format!("{label:<10}{income:>12}{tail}"), Choice::Do(throw));
     };
@@ -1325,6 +1352,119 @@ fn module_page(game: &Game, view: &View) -> Menu {
     menu
 }
 
+pub fn guest_name(view: &View, who: ProspectorId) -> &'static str {
+    view.neighbour(who).map_or("Сосед", |one| neighbours::persona(one.persona).name)
+}
+
+pub fn guest_color(view: &View, who: ProspectorId) -> Color {
+    view.neighbour(who).map_or(Color::White, |one| neighbours::persona(one.persona).color)
+}
+
+/// Долги словами: «5 т воды и 200 кг кислорода».
+fn debts(list: &[Debt]) -> String {
+    list.iter().map(|debt| neighbours::aid(debt.aid, debt.mass)).collect::<Vec<_>>().join(" и ")
+}
+
+fn neighbours_page(view: &View) -> Menu {
+    let mut menu = Menu::new("Соседи");
+    menu.say("Бывшие коллеги по Земле, теперь по Поясу. До каждого примерно неделя пути.");
+    for one in &view.neighbours {
+        let name = neighbours::persona(one.persona).name;
+        let away = distance(one.place.distance(view.module().place));
+        let state = match (&one.request, one.owed.as_slice(), one.owes.as_slice()) {
+            _ if !one.alive => "больше не отвечает".into(),
+            _ if one.silent => "молчит".into(),
+            (Some(request), ..) => format!("просит {}", neighbours::aid(request.aid, request.mass)),
+            (None, [], []) => "всё в порядке".into(),
+            (None, [], owes) => format!("должен вам {}", debts(owes)),
+            (None, owed, _) => format!("ждёт от вас {}", debts(owed)),
+        };
+        menu.open(format!("{name:<10}{away:>13}   {state}"), Page::Neighbour(one.id));
+    }
+    menu
+}
+
+fn neighbour_page(view: &View, id: ProspectorId) -> Menu {
+    let Some(one) = view.neighbour(id) else { return Menu::new("Сосед не найден") };
+    let persona = neighbours::persona(one.persona);
+    let mut menu = Menu::new(persona.name);
+    menu.say(format!("{}.", persona.was));
+    menu.say(format!("До модуля {}.", distance(one.place.distance(view.module().place))));
+    if !one.alive {
+        menu.say("Модуль стоит пустой. Кактус кто-то должен поливать, но уже некому.");
+        menu.add("Жаль", Choice::Close);
+        return menu;
+    }
+    if one.silent {
+        menu.say("На связь не выходит: может, передатчик, а может, батарея.");
+    }
+    if let Some(request) = one.request {
+        let left = duration((request.until - view.time).max(0));
+        menu.say(format!("Просит {}. Подождёт ещё {left}.", neighbours::aid(request.aid, request.mass)));
+        let label = format!("Отвезти {}…", neighbours::aid(request.aid, request.mass));
+        menu.open(label, Page::Deliver(id, request.aid, request.mass));
+        menu.add("Отказать", Choice::Do(Command::Decline { who: id }));
+    }
+    for debt in &one.owed {
+        let what = neighbours::aid(debt.aid, debt.mass);
+        let left = debt.due - view.time;
+        menu.say(if left > 0 {
+            format!("За вами {what}, вернуть за {}.", duration(left))
+        } else {
+            format!("За вами {what}, и срок давно вышел.")
+        });
+        menu.open(format!("Вернуть долг, {what}…"), Page::Deliver(id, debt.aid, debt.mass));
+    }
+    if !one.owes.is_empty() {
+        menu.say(format!("За соседом {}. Вернёт сам, когда накопит.", debts(&one.owes)));
+    }
+    if !one.trusts {
+        menu.say("В долг больше не даст: верните прежний или ответьте на просьбу.");
+    }
+    for what in Aid::ALL {
+        menu.open(format!("Попросить в долг {}…", neighbours::aid_name(what)), Page::Borrow(id, what));
+    }
+    menu
+}
+
+fn borrow_page(view: &View, id: ProspectorId, what: Aid) -> Menu {
+    let name = guest_name(view, id);
+    let mut menu = Menu::new(format!("{name}: сколько {} попросить", neighbours::aid_name(what)));
+    menu.say("Привезёт комбайн соседа, примерно через неделю. Отвезти обратно надо будет самим.");
+    menu.say(format!("Вернуть то же самое за {}.", duration(DEBT_TIME)));
+    let loads = match what {
+        Aid::Water => [1000, 2000, 5000, 10_000],
+        Aid::Oxygen => [50, 100, 200, 500],
+        Aid::Fuel => [1000, 2000, 5000, 10_000],
+    };
+    for mass in loads.map(Mass::kg) {
+        let mut label = format!("{:>7}", crate::format::mass(mass));
+        if what == Aid::Oxygen {
+            label += &format!("   дышать {}", days(world::breath_days(mass)));
+        }
+        menu.add(label, Choice::Do(Command::Borrow { from: id, aid: what, mass }));
+    }
+    menu
+}
+
+/// Каким комбайном везти.
+fn deliver_page(view: &View, to: ProspectorId, what: Aid, load: Mass) -> Menu {
+    let mut menu = Menu::new(format!("Отвезти {}", neighbours::aid(what, load)));
+    menu.say(format!(
+        "Получает {}. Груз возьмут со склада модуля, дорога за ваш счёт.",
+        guest_name(view, to)
+    ));
+    for one in view.harvesters() {
+        let order = Order::Deliver { to, aid: what, mass: load };
+        menu.open(ship_line(view, one), Page::Confirm(one.id, order, false));
+    }
+    if menu.items.is_empty() {
+        menu.say("Везти не на чем.");
+        menu.add("Жаль", Choice::Close);
+    }
+    menu
+}
+
 fn sos_page(view: &View) -> Menu {
     let mut menu = Menu::new("Сигнал бедствия");
     let wait = duration(SOS_WAIT);
@@ -1445,9 +1585,17 @@ fn ceres_page(view: &View) -> Menu {
     }
     let share = view.money * 100 / PENSION;
     menu.say(format!("У вас {}. До пенсии нужно {}, это {share}%.", money(view.money), money(PENSION)));
+    if let Some(promo) = view.promo {
+        menu.say(format!(
+            "Акция: {} на {}% дороже, ещё {}.",
+            good(promo.good),
+            promo.percent,
+            duration(promo.until - view.time)
+        ));
+    }
     let prices: Vec<String> = Good::ALL
         .into_iter()
-        .map(|what| format!("{} {}", good(what), number(price(what).sell * 10)))
+        .map(|what| format!("{} {}", good(what), number(view.sell_cents(what) * 10)))
         .collect();
     menu.say(format!("Берут, кр за тонну: {}.", prices.join(", ")));
     if !view.warehouse.is_empty() {
@@ -1725,8 +1873,13 @@ fn settings_page(settings: &Settings) -> Menu {
     let mut line =
         |on, label: &str, switch| menu.add(format!("{} {label}", mark(on)), Choice::Switch(switch));
     line(settings.ether, "Журнал: разговоры в эфире", Switch::Ether);
-    line(settings.ceres, "Журнал: объявления Цереры", Switch::Ceres);
+    line(settings.ceres, "Журнал: шутки Цереры", Switch::Ceres);
+    line(settings.good_news, "Журнал: добрые новости Цереры", Switch::GoodNews);
     line(settings.slow_down, "Время: замедлять до ×60, когда нападают пираты", Switch::SlowDown);
+    line(settings.windows, "Окна: сообщать о важных событиях", Switch::Windows);
+    if cfg!(not(target_arch = "wasm32")) {
+        line(settings.mouse, "Мышь. С ней терминал не выделяет текст", Switch::Mouse);
+    }
     for (volume, label) in [
         (Volume::All, "Звук: все события"),
         (Volume::Alarms, "Звук: только тревоги"),

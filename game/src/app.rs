@@ -1,14 +1,17 @@
 //! Клавиши: что происходит, когда игрок их нажимает.
 
+use std::cell::{Cell, RefCell};
 use std::time::Duration;
 
-use ratatui::crossterm::event::KeyCode;
-use world::{Body, Command, Defence, HOUR, News, RockId, Time};
+use ratatui::layout::Rect;
+use world::{Body, Command, Defence, HOUR, News, ProspectorId, RockId, ShipId, Time};
 
 use crate::format;
 use crate::game::{Game, Heard, SPEEDS};
+use crate::input::{KeyCode, Mouse};
 use crate::journal::{hidden, refusal};
 use crate::menu::{self, Choice, Page};
+use crate::notice::Notice;
 use crate::planets;
 use crate::radar::RadarEye;
 use crate::settings::Settings;
@@ -50,8 +53,37 @@ pub struct App {
     toast: Option<(String, Duration)>,
     /// Когда время замедлили из-за нападения.
     slowed: Option<Time>,
+    /// Окно о важном. Ждёт, пока старатель закроет меню.
+    notice: Option<Notice>,
+    /// Отказ: открывается поверх меню.
+    refused: Option<Notice>,
     /// Старатель погиб.
     pub over: bool,
+    /// Где на экране то, что понимает мышь. Заполняется при рисовании.
+    pub zones: RefCell<Vec<(Rect, Target)>>,
+    /// Над какой клеткой мышь.
+    pub pointer: Option<(u16, u16)>,
+    /// На что она показывает, по прошлому кадру.
+    hovered: Cell<Option<Target>>,
+}
+
+/// На что можно показать мышью.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// То же, что нажать клавишу.
+    Key(KeyCode),
+    /// Пункт открытого меню.
+    Item(usize),
+    /// Кнопка окна о важном.
+    Button(usize),
+    Window(Window),
+    /// Заголовок окна: раскрывает и сворачивает.
+    Title(Window),
+    Rock(RockId),
+    Ship(ShipId),
+    Neighbour(ProspectorId),
+    /// Место внутри меню или окна, где ничего нет.
+    Nothing,
 }
 
 /// Чей снимок на экране.
@@ -88,7 +120,12 @@ impl App {
             cue: None,
             toast: None,
             slowed: None,
+            notice: None,
+            refused: None,
             over: false,
+            zones: RefCell::default(),
+            pointer: None,
+            hovered: Cell::new(None),
         }
     }
 
@@ -100,12 +137,32 @@ impl App {
         app
     }
 
+    /// Новая жизнь с прежними настройками.
+    pub fn start_again(&mut self, game: Game) {
+        let settings = self.settings;
+        *self = App::new(game);
+        self.settings = settings;
+    }
+
     pub fn toast(&self) -> Option<&str> {
         self.toast.as_ref().map(|(text, _)| text.as_str())
     }
 
     pub fn say(&mut self, text: impl Into<String>) {
         self.toast = Some((text.into(), TOAST));
+    }
+
+    /// Окно, которое сейчас на экране.
+    pub fn notice(&self) -> Option<&Notice> {
+        let calm = self.menus.is_empty() && !self.over;
+        self.refused.as_ref().or(self.notice.as_ref().filter(|_| calm))
+    }
+
+    fn announce(&mut self, notice: Notice) {
+        match &mut self.notice {
+            Some(open) => open.join(notice),
+            None => self.notice = Some(notice),
+        }
     }
 
     pub fn advance(&mut self, real: Duration) {
@@ -129,6 +186,12 @@ impl App {
     /// Разбирает, что случилось в мире.
     fn hear(&mut self) {
         for heard in self.game.take_heard() {
+            if let Heard::News(news) = &heard
+                && self.settings.windows
+                && let Some(notice) = Notice::of(&self.game.view(), self.game.world.time(), news)
+            {
+                self.announce(notice);
+            }
             if let Heard::News(
                 News::StrangerSeen { .. } | News::StrangerBrakes { .. } | News::Ambushed { .. },
             ) = heard
@@ -201,6 +264,7 @@ impl App {
                 self.game.speed = digit as usize - '1' as usize;
                 self.game.paused = false;
             }
+            _ if self.notice().is_some() => return self.press_in_notice(key),
             _ if !self.menus.is_empty() => self.press_in_menu(key),
             KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') if self.picture.is_some() => {
                 self.picture = None;
@@ -216,6 +280,7 @@ impl App {
             }
             KeyCode::Char('m') => self.open(Page::Module),
             KeyCode::Char('c') => self.open(Page::Ceres),
+            KeyCode::Char('n') => self.open(Page::Neighbours),
             KeyCode::Char('b') => {
                 self.open(Page::Defence);
                 // В бою курсор сразу на боевых приказах.
@@ -271,6 +336,121 @@ impl App {
             _ => {}
         }
         Wish::Continue
+    }
+
+    /// Чужая клавиша закрывает окно и работает как обычно.
+    fn press_in_notice(&mut self, key: KeyCode) -> Wish {
+        let slot = if self.refused.is_some() { &mut self.refused } else { &mut self.notice };
+        let Some(notice) = slot else { return Wish::Continue };
+        match key {
+            KeyCode::Left | KeyCode::BackTab => notice.turn(notice.buttons.len() - 1),
+            KeyCode::Right | KeyCode::Tab => notice.turn(1),
+            KeyCode::Esc | KeyCode::Backspace => *slot = None,
+            KeyCode::Enter => {
+                let page = notice.buttons[notice.selected].page.clone();
+                *slot = None;
+                if let Some(page) = page {
+                    self.picture = None;
+                    self.open(page);
+                }
+            }
+            _ => {
+                *slot = None;
+                return self.press(key);
+            }
+        }
+        Wish::Continue
+    }
+
+    /// Что под этой клеткой. Верхнее рисуется последним.
+    pub fn target(&self, x: u16, y: u16) -> Option<Target> {
+        let zones = self.zones.borrow();
+        zones.iter().rev().find(|(zone, _)| zone.contains((x, y).into())).map(|(_, target)| *target)
+    }
+
+    /// Показывает ли мышь сюда.
+    pub fn points_at(&self, target: Target) -> bool {
+        self.hovered.get() == Some(target)
+    }
+
+    /// Новый кадр: места на экране запишутся заново.
+    pub fn begin_frame(&self) {
+        self.hovered.set(self.pointer.and_then(|(x, y)| self.target(x, y)));
+        self.zones.borrow_mut().clear();
+    }
+
+    pub fn point(&mut self, mouse: Mouse) -> Wish {
+        match mouse {
+            Mouse::Move(x, y) => self.pointer = Some((x, y)),
+            Mouse::Back => return self.press(KeyCode::Esc),
+            Mouse::Click(x, y) => {
+                self.pointer = Some((x, y));
+                if let Some(target) = self.target(x, y) {
+                    return self.click(target);
+                }
+            }
+            Mouse::Wheel { x, y, up } => self.wheel(x, y, up),
+        }
+        Wish::Continue
+    }
+
+    fn click(&mut self, target: Target) -> Wish {
+        match target {
+            Target::Key(key) => return self.press(key),
+            Target::Item(index) => {
+                if let Some(top) = self.menus.last_mut() {
+                    top.1 = index;
+                    return self.press(KeyCode::Enter);
+                }
+            }
+            Target::Button(index) => {
+                if let Some(notice) = self.refused.as_mut().or(self.notice.as_mut()) {
+                    notice.selected = index.min(notice.buttons.len() - 1);
+                    return self.press(KeyCode::Enter);
+                }
+            }
+            Target::Window(window) => self.window = window,
+            Target::Title(window) => {
+                self.expanded = !self.expanded;
+                self.window = window;
+            }
+            Target::Rock(rock) => self.open(Page::LookAt(rock)),
+            Target::Ship(ship) => {
+                let module = self.game.view().module().id == ship;
+                self.open(if module { Page::Module } else { Page::Ship(ship) });
+            }
+            Target::Neighbour(who) => self.open(Page::Neighbour(who)),
+            Target::Nothing => {}
+        }
+        Wish::Continue
+    }
+
+    /// Колесо листает меню и журнал, а у карты, телескопа и радара меняет масштаб.
+    fn wheel(&mut self, x: u16, y: u16, up: bool) {
+        if self.over || self.notice().is_some() {
+            return;
+        }
+        let zoom = KeyCode::Char(if up { '+' } else { '-' });
+        let arrow = if up { KeyCode::Up } else { KeyCode::Down };
+        if !self.menus.is_empty() {
+            self.press_in_menu(arrow);
+        } else if self.radar.open {
+            self.press(zoom);
+        } else if self.picture.is_none() {
+            let under = self.zones.borrow().iter().rev().find_map(|(zone, target)| match target {
+                Target::Window(window) if zone.contains((x, y).into()) => Some(*window),
+                _ => None,
+            });
+            match under {
+                Some(Window::Journal) => self.press_in_journal(arrow),
+                Some(Window::Map) if up => self.eye.closer(),
+                Some(Window::Map) => self.eye.farther(),
+                Some(Window::Telescope) => {
+                    self.press_in_telescope(zoom);
+                }
+                Some(Window::Ships) | None => {}
+            }
+        }
     }
 
     /// Из нескольких звуков за кадр остаётся самый важный.
@@ -423,6 +603,8 @@ impl App {
     }
 
     fn command(&mut self, command: Command) -> bool {
+        // В бою окна мешали бы: там ответ только внизу экрана.
+        let fighting = matches!(command, Command::Defend(_));
         let done = match &command {
             Command::Order { .. }
             | Command::Cancel { .. }
@@ -434,6 +616,8 @@ impl App {
             Command::Defend(Defence::Laser | Defence::Slug) => "Огонь",
             Command::Defend(Defence::Yield) => "Груз отдан",
             Command::CallForHelp => "Сигнал подан",
+            Command::Borrow { .. } => "Сосед согласился",
+            Command::Decline { .. } => "Сосед всё понял",
             _ => "Сделано",
         };
         match self.game.execute(command) {
@@ -443,6 +627,9 @@ impl App {
             }
             Err(why) => {
                 self.say(refusal(why));
+                if self.settings.windows && !fighting {
+                    self.refused = Some(Notice::refusal(refusal(why)));
+                }
                 self.sound(Cue::Refused);
                 false
             }
@@ -457,6 +644,7 @@ fn latin(letter: char) -> char {
         'ы' => 's',
         'ь' => 'm',
         'с' => 'c',
+        'т' => 'n',
         'е' => 't',
         'й' => 'q',
         'к' => 'r',
@@ -671,10 +859,10 @@ mod tests {
         let mut app = app();
         type_keys(&mut app, "o");
         pick(&mut app, "эфире");
-        assert!(!app.settings.ether && app.settings.ceres);
+        assert!(app.settings.ether && !app.settings.ceres, "сначала болтовни нет");
         assert_eq!(app.menus.len(), 1, "настройки остаются открытыми");
-        pick(&mut app, "[ ]");
-        assert!(app.settings.ether);
+        pick(&mut app, "эфире");
+        assert!(!app.settings.ether);
     }
 
     #[test]
@@ -838,6 +1026,8 @@ mod tests {
     fn hidden_chatter_is_silent() {
         let loudest = |ether, ceres| {
             let mut app = app();
+            // Мир без соседей и города: слышна только болтовня.
+            app.game.world = world::World::new(812);
             (app.settings.ether, app.settings.ceres) = (ether, ceres);
             app.game.speed = 4;
             app.advance(Duration::from_secs(24 * 20));
@@ -991,6 +1181,126 @@ mod tests {
         assert_eq!(type_keys(&mut app, "s"), Wish::Continue);
         assert!(app.menus.is_empty());
         assert_eq!(type_keys(&mut app, ">"), Wish::NewGame);
+    }
+
+    #[test]
+    fn bad_news_opens_a_window_that_waits_for_the_menu() {
+        let mut app = app();
+        let ship = app.game.view().ships[1].id;
+        // Ионному без воды лететь не на чем.
+        let fly = |app: &mut App| {
+            let order = Order::Fly { to: Destination::Rock(app.game.view().rocks[1].chart.rock) };
+            app.game.execute(Command::Order { ship, order, repeat: true, drive: None }).unwrap();
+            app.game.speed = 2;
+            app.advance(Duration::from_secs(1));
+        };
+        let mut save = serde_json::to_value(&app.game).unwrap();
+        save["world"]["ships"][1]["drive"] = "Ion".into();
+        app.game = serde_json::from_value(save).unwrap();
+        type_keys(&mut app, "m");
+        fly(&mut app);
+        assert!(app.notice().is_none(), "в меню не мешаем");
+        type_keys(&mut app, "<");
+        assert!(app.notice().unwrap().lines[0].1.contains("Воды не хватает"));
+        assert!(!app.game.paused, "время идёт");
+        type_keys(&mut app, "3");
+        assert!(app.notice().is_some(), "скорость можно менять");
+        app.press(KeyCode::Right);
+        type_keys(&mut app, ">");
+        assert_eq!(app.menus.last().unwrap().0, Page::Ship(ship), "вторая кнопка ведёт к кораблю");
+
+        app.menus.clear();
+        fly(&mut app);
+        type_keys(&mut app, "s");
+        assert!(app.notice().is_none() && app.menus.len() == 1, "чужая клавиша закрывает окно и работает");
+        app.menus.clear();
+        app.settings.windows = false;
+        fly(&mut app);
+        assert!(app.notice().is_none());
+    }
+
+    #[test]
+    fn mouse_does_what_the_keys_do() {
+        use crate::screen;
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut app = app();
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        /// Рисует кадр и щёлкает по этому тексту.
+        fn click(app: &mut App, terminal: &mut Terminal<TestBackend>, text: &str) {
+            terminal.draw(|frame| screen::draw(frame, app)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let rows = (0..24).map(|y| (0..80).map(|x| buffer[(x, y)].symbol()).collect::<Vec<_>>());
+            let found = rows.enumerate().find_map(|(y, row)| {
+                let text: Vec<String> = text.chars().map(String::from).collect();
+                let x = row.windows(text.len()).position(|part| part == text)?;
+                Some((x as u16, y as u16))
+            });
+            let (x, y) = found.unwrap_or_else(|| panic!("нет «{text}»: {buffer:?}"));
+            app.point(Mouse::Click(x, y));
+        }
+        click(&mut app, &mut terminal, "S корабли");
+        assert_eq!(app.menus.len(), 1);
+        for text in ["YOLO812  дома", "Лететь…", "На Цереру", "Выполнять"] {
+            click(&mut app, &mut terminal, text);
+        }
+        assert!(app.menus.is_empty());
+        assert!(app.game.view().ships[1].report.task.is_some());
+
+        click(&mut app, &mut terminal, "Карта");
+        assert!(app.expanded && app.window == Window::Map);
+        click(&mut app, &mut terminal, "Карта");
+        assert!(!app.expanded);
+        click(&mut app, &mut terminal, "Добро пожаловать");
+        assert_eq!(app.window, Window::Journal);
+        // Подсказки внизу вернутся, когда погаснет ответ на приказ.
+        app.advance(TOAST);
+        click(&mut app, &mut terminal, "C Церера ");
+        // Мимо меню – то же, что Esc.
+        app.point(Mouse::Click(0, 3));
+        assert_eq!(app.menus.len(), 1, "пока кадр не нарисован, мышь видит прошлый");
+        terminal.draw(|frame| screen::draw(frame, &app)).unwrap();
+        app.point(Mouse::Click(0, 3));
+        assert!(app.menus.is_empty());
+
+        // Отказ – окно с кнопкой, по ней и щёлкаем.
+        click(&mut app, &mut terminal, "C Церера ");
+        pick(&mut app, "Новый комбайн");
+        click(&mut app, &mut terminal, "Жаль");
+        assert!(app.notice().is_none() && app.menus.len() == 1);
+        app.point(Mouse::Back);
+        assert!(app.menus.is_empty());
+
+        click(&mut app, &mut terminal, "×1");
+        assert_eq!(app.game.speed, 1, "щелчок по скорости прибавляет её");
+        click(&mut app, &mut terminal, "Сутки");
+        assert!(app.game.paused);
+    }
+
+    #[test]
+    fn wheel_scrolls_and_zooms_what_is_under_the_mouse() {
+        use crate::screen;
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut app = app();
+        let draw = |app: &App| {
+            let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+            terminal.draw(|frame| screen::draw(frame, app)).unwrap();
+        };
+        draw(&app);
+        let (map, sky) = (app.eye.radius(), app.sky.field());
+        for (x, y) in [(60, 8), (10, 19), (10, 8)] {
+            app.point(Mouse::Wheel { x, y, up: true });
+        }
+        assert!(app.eye.radius() < map && app.sky.field() < sky);
+        assert_eq!((app.scroll, app.window), (1, Window::Journal));
+        type_keys(&mut app, "t");
+        app.point(Mouse::Wheel { x: 10, y: 8, up: false });
+        assert_eq!(app.menus[0].1, 1);
+        // Мышь над строкой её подсвечивает, но не выбирает: иначе длинный список поехал бы под рукой.
+        draw(&app);
+        app.point(Mouse::Move(20, 10));
+        draw(&app);
+        assert!(matches!(app.hovered.get(), Some(Target::Item(_))));
+        assert_eq!(app.menus[0].1, 1);
     }
 
     #[test]

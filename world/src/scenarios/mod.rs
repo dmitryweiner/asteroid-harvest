@@ -5,6 +5,7 @@ mod fitting;
 mod help;
 mod knowledge;
 mod living;
+mod neighbourhood;
 mod piracy;
 mod trade;
 mod trips;

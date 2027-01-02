@@ -57,7 +57,10 @@ pub fn load(path: &Path) -> io::Result<Option<Game>> {
     }
     let read: Read =
         serde_json::from_str(&text).map_err(|error| broken(format!("сохранение повреждено ({error})")))?;
-    Ok(Some(read.game))
+    let mut game = read.game;
+    // В партии, начатой до соседей, они селятся при первом запуске.
+    game.world.enliven();
+    Ok(Some(game))
 }
 
 /// Пишет рядом и подменяет старый файл, чтобы сбой на полпути его не испортил.

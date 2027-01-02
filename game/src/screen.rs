@@ -9,11 +9,14 @@ use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Widget, Wrap};
 use world::balance::PENSION;
 use world::{Drive, Location, Look, Place, Point, RaidPhase, ShipKind, ShipView, View};
 
-use crate::app::{App, Picture};
+use crate::app::{App, Picture, Target};
 use crate::format::*;
 use crate::game::SPEEDS;
+use crate::input::KeyCode;
 use crate::journal::{Entry, PIRATES, Tone};
 use crate::menu::{self, Section};
+use crate::notice::{Mood, Notice};
+use crate::palette;
 use crate::planet_picture;
 use crate::planets;
 use crate::portrait::{self, Size};
@@ -30,6 +33,7 @@ const BORDER: Style = Style::new().fg(Color::DarkGray);
 
 pub fn draw(frame: &mut Frame, app: &App) {
     let area = frame.area();
+    app.begin_frame();
     if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
         let text = format!(
             "Окно {}×{}, а пульту нужно хотя бы {MIN_WIDTH}×{MIN_HEIGHT}. Растяните, пожалуйста.",
@@ -40,7 +44,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
     }
     let view = &app.game.view();
     if app.over {
-        return draw_end(frame, area, view);
+        return draw_end(frame, area, app, view);
     }
     let [header, top, bottom] =
         Layout::vertical([Constraint::Length(2), Constraint::Fill(1), Constraint::Length(1)]).areas(area);
@@ -54,6 +58,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
             .border_type(BorderType::Double)
             .border_style(Style::new().fg(Color::White));
         let inner = block.inner(top);
+        zone(app, top, Target::Key(KeyCode::Esc));
         frame.render_widget(block, top);
         match picture {
             Picture::Rock(id) => {
@@ -85,7 +90,17 @@ pub fn draw(frame: &mut Frame, app: &App) {
     }
     draw_hints(frame, bottom, app);
     draw_menu(frame, top, app);
+    if let Some(notice) = app.notice() {
+        draw_notice(frame, top, app, notice);
+    }
 }
+
+/// Запоминает, что здесь можно нажать мышью.
+fn zone(app: &App, area: Rect, target: Target) {
+    app.zones.borrow_mut().push((area, target));
+}
+
+const JOURNAL_SETTINGS: &str = " O – настройки ";
 
 fn draw_window(frame: &mut Frame, area: Rect, app: &App, view: &View, window: Window) {
     let title = match window {
@@ -101,7 +116,20 @@ fn draw_window(frame: &mut Frame, area: Rect, app: &App, view: &View, window: Wi
         block = panel(title).border_type(BorderType::Double).border_style(Style::new().fg(Color::White));
     }
     if window == Window::Journal {
-        block = block.title(Line::from(" O – настройки ".fg(Color::DarkGray)).right_aligned());
+        let hovered = app.points_at(Target::Key(KeyCode::Char('o')));
+        let color = if hovered { Color::White } else { Color::DarkGray };
+        block = block.title(Line::from(JOURNAL_SETTINGS.fg(color)).right_aligned());
+    }
+    zone(app, area, Target::Window(window));
+    zone(app, Rect { height: 1, ..area }, Target::Title(window));
+    if window == Window::Journal {
+        let width = JOURNAL_SETTINGS.chars().count() as u16;
+        let place = Rect { x: area.right() - 1 - width, width, height: 1, ..area };
+        zone(app, place, Target::Key(KeyCode::Char('o')));
+    }
+    if window != app.window && (app.points_at(Target::Window(window)) || app.points_at(Target::Title(window)))
+    {
+        block = block.border_style(Style::new().fg(Color::Gray));
     }
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -109,7 +137,7 @@ fn draw_window(frame: &mut Frame, area: Rect, app: &App, view: &View, window: Wi
         Window::Journal => draw_journal(frame, inner, app),
         Window::Map => draw_map(frame, inner, app, view),
         Window::Ships if app.expanded => draw_fleet(frame, inner, app, view),
-        Window::Ships => draw_ships(frame, inner, view),
+        Window::Ships => draw_ships(frame, inner, app, view),
         Window::Telescope => draw_telescope(frame, inner, app, view),
     }
 }
@@ -148,7 +176,8 @@ fn entry_lines(entry: &Entry, width: usize) -> Vec<Line<'static>> {
     };
     // Пиратов видно сразу: и имя, и слова красные и жирные.
     let pirates = entry.source == PIRATES;
-    let name = if pirates { Style::new().fg(color).bold() } else { Style::new().fg(Color::Cyan) };
+    let name =
+        if pirates { Style::new().fg(color).bold() } else { Style::new().fg(palette::voice(&entry.source)) };
     let words = if pirates { name } else { Style::new().fg(color) };
     let indent = time.chars().count();
     let rows = wrap(&entry.text, width.saturating_sub(indent), source.chars().count());
@@ -217,6 +246,14 @@ impl Chart {
         inside.then(|| (self.area.x + column as u16, self.area.y + line as u16))
     }
 
+    /// Объект на карте можно нажать мышью: попасть в соседнюю клетку тоже считается.
+    fn touch(&self, app: &App, place: Point, target: Target) {
+        if let Some((x, y)) = self.cell(place) {
+            let near = Rect::new(x.saturating_sub(1), y, 3, 1);
+            zone(app, near.intersection(self.area), target);
+        }
+    }
+
     fn put(&self, buffer: &mut Buffer, place: Point, symbol: char, color: Color) {
         if let Some(cell) = self.cell(place).and_then(|cell| buffer.cell_mut(cell)) {
             cell.set_char(symbol).set_fg(color);
@@ -251,15 +288,29 @@ fn draw_map(frame: &mut Frame, inner: Rect, app: &App, view: &View) {
     }
     for rock in &view.rocks {
         chart.put(buffer, rock.place, menu::symbol(rock), menu::rock_color(rock));
+        chart.touch(app, rock.place, Target::Rock(rock.chart.rock));
     }
     chart.put(buffer, Point::CERES, 'C', Color::LightMagenta);
+    chart.touch(app, Point::CERES, Target::Key(KeyCode::Char('c')));
+    for one in &view.neighbours {
+        let color = if one.alive { menu::guest_color(view, one.id) } else { Color::DarkGray };
+        for place in one.harvesters.iter().filter(|place| place.distance(one.place) > 1000) {
+            chart.put(buffer, *place, '‹', color);
+        }
+        chart.put(buffer, one.place, '&', color);
+        chart.touch(app, one.place, Target::Neighbour(one.id));
+    }
     for ship in view.ships.iter().rev() {
         match ship.kind {
-            ShipKind::Module => chart.put(buffer, ship.place, '@', Color::White),
+            ShipKind::Module => {
+                chart.put(buffer, ship.place, '@', Color::White);
+                chart.touch(app, ship.place, Target::Ship(ship.id));
+            }
             ShipKind::Harvester if ship.home => {}
             ShipKind::Harvester => {
-                let color = if ship.in_touch { Color::White } else { Color::Yellow };
+                let color = if ship.in_touch { palette::voice(&ship.name) } else { Color::Yellow };
                 chart.put(buffer, ship.place, '<', color);
+                chart.touch(app, ship.place, Target::Ship(ship.id));
             }
         }
     }
@@ -268,7 +319,10 @@ fn draw_map(frame: &mut Frame, inner: Rect, app: &App, view: &View) {
     // В маленьком окне имена помещаются только на крупном масштабе.
     if app.expanded || app.eye.radius() <= 600_000_000 {
         for ship in view.harvesters().filter(|ship| !ship.home) {
-            chart.label(buffer, ship.place, &ship.name, Color::White);
+            chart.label(buffer, ship.place, &ship.name, palette::voice(&ship.name));
+        }
+        for one in &view.neighbours {
+            chart.label(buffer, one.place, menu::guest_name(view, one.id), menu::guest_color(view, one.id));
         }
         for one in &view.rocks {
             chart.label(buffer, one.place, &rock(one.chart.rock), Color::DarkGray);
@@ -283,14 +337,19 @@ fn ship_color(one: &ShipView) -> Color {
     if one.in_touch && one.report.broken.is_empty() { Color::Gray } else { Color::Yellow }
 }
 
-fn draw_ships(frame: &mut Frame, inner: Rect, view: &View) {
+fn draw_ships(frame: &mut Frame, inner: Rect, app: &App, view: &View) {
+    for (row, one) in inner.rows().zip(&view.ships) {
+        zone(app, row, Target::Ship(one.id));
+    }
     let line = |one: &ShipView| {
         let mut state = menu::doing(view, one);
         if !one.in_touch && state.chars().count() + 8 > inner.width as usize {
             // Сколько он молчит, видно в раскрытом окне.
             state = format!("молчит {}", menu::silence(view, one));
         }
-        Line::from(vec![format!("{:<8}", ship(one)).fg(Color::Cyan), state.fg(ship_color(one))])
+        let row = vec![format!("{:<8}", ship(one)).fg(palette::voice(ship(one))), state.fg(ship_color(one))];
+        let hovered = app.points_at(Target::Ship(one.id));
+        if hovered { Line::from(row).style(palette::HOVER) } else { Line::from(row) }
     };
     let lines: Vec<Line> = view.ships.iter().map(line).collect();
     frame.render_widget(Paragraph::new(lines), inner);
@@ -303,11 +362,12 @@ fn draw_fleet(frame: &mut Frame, inner: Rect, app: &App, view: &View) {
         Layout::horizontal([Constraint::Fill(1), Constraint::Length(width)]).spacing(1).areas(inner);
     let mut lines = Vec::new();
     let mut chosen = 0;
+    let mut places = Vec::new();
     for (index, one) in view.ships.iter().enumerate() {
         let mark = if index == app.ship { "►" } else { " " };
         let mut rows = vec![Line::from(vec![
             mark.fg(Color::White),
-            format!("{:<8}", ship(one)).fg(Color::Cyan),
+            format!("{:<8}", ship(one)).fg(palette::voice(ship(one))),
             menu::doing(view, one).fg(ship_color(one)),
         ])];
         let mut details = format!("заряд {}%", menu::charge_percent(one));
@@ -324,6 +384,7 @@ fn draw_fleet(frame: &mut Frame, inner: Rect, app: &App, view: &View) {
                 rows.push(Line::from(format!("  {row}").fg(Color::Gray)));
             }
         }
+        places.push((lines.len(), rows.len(), one.id));
         lines.append(&mut rows);
         if index == app.ship {
             chosen = lines.len();
@@ -331,6 +392,13 @@ fn draw_fleet(frame: &mut Frame, inner: Rect, app: &App, view: &View) {
     }
     // Выбранный корабль виден целиком, даже если весь список не помещается.
     let skip = chosen.saturating_sub(list.height as usize) as u16;
+    for (first, count, id) in places {
+        for line in (first..first + count).filter_map(|line| line.checked_sub(skip as usize)) {
+            if line < list.height as usize {
+                zone(app, Rect { y: list.y + line as u16, height: 1, ..list }, Target::Ship(id));
+            }
+        }
+    }
     frame.render_widget(Paragraph::new(lines).scroll((skip, 0)), list);
 
     let Some(one) = view.ships.get(app.ship) else { return };
@@ -382,6 +450,7 @@ fn draw_telescope(frame: &mut Frame, inner: Rect, app: &App, view: &View) {
     if view.base.telescope.is_none() && lines.len() < 2 {
         lines.push(Line::from("T – навести".fg(Color::DarkGray)));
     }
+    zone(app, data, Target::Key(KeyCode::Char('t')));
     let mut text = Buffer::empty(data);
     Paragraph::new(lines).fg(Color::Gray).wrap(Wrap { trim: true }).render(data, &mut text);
     // В раскрытом окне небо во всю ширину, текст лежит поверх него. В маленьком текст закрыл бы половину неба.
@@ -422,36 +491,52 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App, view: &View) {
     let speed =
         if app.game.paused { "пауза".to_string() } else { format!("×{}", SPEEDS[app.game.speed]) };
     let left = (PENSION - view.money + view.debt).max(0);
+    let have = money(view.money).fg(palette::MONEY).bold();
     let savings = if left == 0 {
-        format!("Накоплено {}, на пенсию хватит", money(view.money))
+        vec!["Накоплено ".fg(Color::Gray), have, ", на пенсию хватит ".fg(Color::Green)]
     } else {
-        format!("Накоплено {}, до пенсии {}", money(view.money), money(left))
+        vec!["Накоплено ".fg(Color::Gray), have, format!(", до пенсии {} ", money(left)).fg(Color::Gray)]
     };
+    // Щелчок по скорости делает время быстрее, а по часам – останавливает его.
+    let speed_place = Rect { width: 7, ..upper };
+    let clock_place = Rect { x: upper.x + 7, width: 20, ..upper };
+    let faster = b"12345"[(app.game.speed + 1) % SPEEDS.len()] as char;
+    let speed_key = if app.game.paused { KeyCode::Char(' ') } else { KeyCode::Char(faster) };
+    zone(app, speed_place, Target::Key(speed_key));
+    zone(app, clock_place, Target::Key(KeyCode::Char(' ')));
+    let color = if app.game.paused { Color::White } else { palette::SPEED[app.game.speed] };
     let time = Line::from(vec![
-        format!(" {speed:<6}").fg(Color::White).add_modifier(Modifier::BOLD),
+        format!(" {speed:<6}").fg(color).add_modifier(Modifier::BOLD),
         format!("Сутки {}, {}", day(view.time), clock(view.time)).fg(Color::Gray),
     ]);
     frame.render_widget(time, upper);
-    frame.render_widget(Line::from(format!("{savings} ")).fg(Color::Gray).right_aligned(), upper);
+    frame.render_widget(Line::from(savings).right_aligned(), upper);
 
     let breath =
         if view.breath_days > 999 { ">999 сут".into() } else { format!("{} сут", view.breath_days) };
-    let mut spans = gauge("Кислород", view.breath_days, BREATH_SCALE, breath, [10, 30]);
+    let mut spans = gauge("Кислород", palette::OXYGEN, view.breath_days, BREATH_SCALE, breath, [10, 30]);
     let charge = menu::charge_percent(view.module());
-    spans.extend(gauge("Заряд", charge, 100, format!("{charge}%"), [20, 50]));
+    spans.extend(gauge("Заряд", palette::CHARGE, charge, 100, format!("{charge}%"), [20, 50]));
     // Пока хоть кто-нибудь летает на метане, важнее всего горючее. Без него жить можно, поэтому красным оно не бывает.
     let methane = view.ships.iter().any(|ship| !ship.drive.burns_water());
     let (name, drive, low) =
         if methane { ("Горючее", Drive::Methane, 10) } else { ("Вода", Drive::Ion, 3) };
     let fuel = world::fuel_in(drive, &view.module().report.hold);
-    spans.extend(gauge(name, fuel.whole_kg() / 1000, FUEL_SCALE, mass(fuel), [0, low]));
+    spans.extend(gauge(name, palette::FUEL, fuel.whole_kg() / 1000, FUEL_SCALE, mass(fuel), [0, low]));
     frame.render_widget(Line::from(spans), lower);
     let (text, color) = fleet_state(view);
     frame.render_widget(Line::from(format!("{text} ").fg(color)).right_aligned(), lower);
 }
 
 /// Показатель со шкалой. Ниже первого порога он красный и вывернут наизнанку: заметно и без цвета.
-fn gauge(name: &str, value: i64, full: i64, text: String, [deadly, bad]: [i64; 2]) -> Vec<Span<'static>> {
+fn gauge(
+    name: &str,
+    color: Color,
+    value: i64,
+    full: i64,
+    text: String,
+    [deadly, bad]: [i64; 2],
+) -> Vec<Span<'static>> {
     const CELLS: i64 = 6;
     let style = match value {
         _ if value < deadly => Style::new().fg(Color::LightRed).add_modifier(Modifier::REVERSED),
@@ -463,7 +548,7 @@ fn gauge(name: &str, value: i64, full: i64, text: String, [deadly, bad]: [i64; 2
     vec![
         Span::raw(" "),
         Span::styled(format!("{name} "), style),
-        "█".repeat(filled).fg(style.fg.unwrap_or_default()),
+        "█".repeat(filled).fg(if value < bad { style.fg.unwrap_or_default() } else { color }),
         "░".repeat(CELLS as usize - filled).fg(Color::DarkGray),
         Span::styled(format!(" {text}"), style),
         Span::raw(" "),
@@ -478,7 +563,7 @@ fn fleet_state(view: &View) -> (String, Color) {
     let silent = view.ships.iter().filter(|one| !one.in_touch).count();
     let broken = view.ships.iter().filter(|one| one.in_touch && !one.report.broken.is_empty()).count();
     match (silent, broken) {
-        (0, 0) => ("Все целы".into(), Color::Gray),
+        (0, 0) => ("Все целы".into(), Color::Green),
         (0, _) => (format!("Сломано {broken}"), Color::Yellow),
         (_, 0) => (format!("Молчит {silent}"), Color::Yellow),
         _ => (format!("Беда у {}", silent + broken), Color::Yellow),
@@ -504,30 +589,153 @@ fn draw_hints(frame: &mut Frame, area: Rect, app: &App) {
         frame.render_widget(Line::from(text), area);
         return;
     }
-    let fold = if app.expanded { "свернуть" } else { "раскрыть" };
-    let hints = if !app.menus.is_empty() {
-        "↑↓ выбрать   Enter дальше   Esc назад   Пробел пауза   1-5 скорость времени".to_string()
-    } else if app.picture.is_some() {
-        "Esc закрыть  T телескоп  S приказы кораблям  1-5 время  Пробел пауза".into()
-    } else if app.radar.open {
-        "+/- дальность  Esc закрыть  1-5 время  Пробел пауза  ? помощь  Q".into()
-    } else {
-        match app.window {
-            Window::Journal => {
-                // О настройках напоминает рамка журнала.
-                "S корабли M модуль C Церера T телескоп R радар B защита  1-5 время Tab ? Q".into()
-            }
-            Window::Map => format!("←↑↓→ двигать  +/- масштаб  0 к модулю  Enter {fold}  Tab окно  ? помощь"),
-            Window::Ships if app.expanded => {
-                "↑↓ выбрать корабль  S приказы ему  Enter свернуть  Tab окно  ? помощь  Q".into()
-            }
-            Window::Ships => "S приказы кораблям  Enter раскрыть  Tab окно  1-5 время  ? помощь  Q".into(),
-            Window::Telescope => {
-                format!("←↑↓→ повернуть  +/- увеличение  0 к цели  T навести  Enter {fold}  Tab")
-            }
+    let mut place = Rect { x: area.x + 1, width: 0, ..area };
+    let mut spans = vec![Span::raw(" ")];
+    for (key, text, code) in hints(app) {
+        // У некоторых клавиш пояснения нет.
+        let text = if text.is_empty() { String::new() } else { format!(" {text}") };
+        place.width = (key.chars().count() + text.chars().count()) as u16;
+        if let Some(code) = code {
+            zone(app, place.intersection(area), Target::Key(code));
         }
+        let hovered = code.is_some_and(|code| app.points_at(Target::Key(code)));
+        spans.extend(palette::hint(key, &text, hovered));
+        spans.push(" ".into());
+        place.x += place.width + 1;
+    }
+    frame.render_widget(Line::from(spans), area);
+}
+
+/// Клавиши, которые сейчас работают: подпись, пояснение и то, что нажмёт мышь.
+fn hints(app: &App) -> Vec<(&'static str, &'static str, Option<KeyCode>)> {
+    let fold = if app.expanded { "свернуть" } else { "раскрыть" };
+    let key = |letter| Some(KeyCode::Char(letter));
+    let (pause, speed) = (("Пробел", "пауза", key(' ')), ("1-5", "время", None));
+    let (window, help) = (("Tab", "окно", Some(KeyCode::Tab)), ("?", "помощь", key('?')));
+    let (enter, quit) = (Some(KeyCode::Enter), ("Q", "", key('q')));
+    if app.notice().is_some() {
+        return vec![
+            ("Enter", "хорошо", enter),
+            ("←→", "выбрать кнопку", Some(KeyCode::Right)),
+            pause,
+            speed,
+        ];
+    }
+    if !app.menus.is_empty() {
+        let back = ("Esc", "назад", Some(KeyCode::Esc));
+        return vec![("↑↓", "выбрать", Some(KeyCode::Down)), ("Enter", "дальше", enter), back, pause, speed];
+    }
+    let close = ("Esc", "закрыть", Some(KeyCode::Esc));
+    if app.picture.is_some() {
+        return vec![close, ("T", "телескоп", key('t')), ("S", "приказы кораблям", key('s')), speed, pause];
+    }
+    if app.radar.open {
+        return vec![("+", "ближе", key('+')), ("-", "дальше", key('-')), close, speed, pause, help, quit];
+    }
+    let (closer, farther) = (("+", "", key('+')), ("-", "масштаб", key('-')));
+    let center = key('0');
+    match app.window {
+        // О настройках напоминает рамка журнала.
+        Window::Journal => vec![
+            ("S", "корабли", key('s')),
+            ("M", "модуль", key('m')),
+            ("N", "соседи", key('n')),
+            ("C", "Церера", key('c')),
+            ("T", "телескоп", key('t')),
+            ("R", "радар", key('r')),
+            ("B", "защита", key('b')),
+            ("1-5", "", None),
+            ("Tab", "", Some(KeyCode::Tab)),
+            ("?", "", key('?')),
+            quit,
+        ],
+        Window::Map => vec![
+            ("←↑↓→", "двигать", None),
+            closer,
+            farther,
+            ("0", "к модулю", center),
+            ("Enter", fold, enter),
+            window,
+            help,
+        ],
+        Window::Ships if app.expanded => vec![
+            ("↑↓", "выбрать корабль", Some(KeyCode::Down)),
+            ("S", "приказы ему", key('s')),
+            ("Enter", fold, enter),
+            window,
+            help,
+            quit,
+        ],
+        Window::Ships => {
+            vec![("S", "приказы кораблям", key('s')), ("Enter", fold, enter), window, speed, help, quit]
+        }
+        Window::Telescope => vec![
+            ("←↑↓→", "повернуть", None),
+            closer,
+            farther,
+            ("0", "к цели", center),
+            ("T", "навести", key('t')),
+            ("Enter", fold, enter),
+            ("Tab", "", Some(KeyCode::Tab)),
+        ],
+    }
+}
+
+// --- Окно о важном ---
+
+fn draw_notice(frame: &mut Frame, area: Rect, app: &App, notice: &Notice) {
+    let color = match notice.mood {
+        Mood::Bad => Color::Indexed(210),
+        Mood::Good => Color::Indexed(120),
+        Mood::Mixed => Color::Indexed(222),
+        Mood::Question => Color::Indexed(117),
     };
-    frame.render_widget(Line::from(format!(" {hints}").fg(Color::DarkGray)), area);
+    let width = 60;
+    let mut lines = vec![Line::default()];
+    for (source, text) in &notice.lines {
+        let source = if source.is_empty() { String::new() } else { format!("{source}: ") };
+        for (row, text) in wrap(text, width as usize - 6, source.chars().count()).into_iter().enumerate() {
+            let name = if row == 0 { source.clone() } else { String::new() };
+            let voice = palette::voice(source.trim_end_matches(": "));
+            lines.push(Line::from(vec!["  ".into(), name.fg(voice), text.fg(Color::Gray)]));
+        }
+    }
+    if notice.more > 0 {
+        lines.push(Line::from(format!("  И ещё {}, всё есть в журнале.", notice.more).fg(Color::DarkGray)));
+    }
+    lines.push(Line::default());
+    let height = (lines.len() as u16 + 3).min(area.height);
+    let popup =
+        Rect { x: area.x + (area.width - width) / 2, y: area.y + (area.height - height) / 2, width, height };
+    zone(app, area, Target::Nothing);
+    Clear.render(popup, frame.buffer_mut());
+    let title = Span::from(format!(" {} ", notice.title())).fg(color).bold();
+    let block = Block::bordered().border_style(Style::new().fg(Color::Gray)).title(title);
+    frame.render_widget(Paragraph::new(lines).block(block), popup);
+
+    // Выбранная кнопка видна и без цвета: она в скобках.
+    let labels: Vec<String> = notice
+        .buttons
+        .iter()
+        .enumerate()
+        .map(|(index, button)| {
+            let (left, right) = if index == notice.selected { ("[", "]") } else { (" ", " ") };
+            format!("{left} {} {right}", button.label)
+        })
+        .collect();
+    let whole: usize = labels.iter().map(|label| label.chars().count() + 2).sum::<usize>() - 2;
+    let mut place =
+        Rect { x: popup.x + (width - whole as u16) / 2, y: popup.bottom() - 2, width: 0, height: 1 };
+    for (index, label) in labels.into_iter().enumerate() {
+        place.width = label.chars().count() as u16;
+        zone(app, place, Target::Button(index));
+        let style = match index == notice.selected || app.points_at(Target::Button(index)) {
+            true => Style::new().fg(Color::Black).bg(color).bold(),
+            false => palette::HOVER,
+        };
+        frame.render_widget(Span::styled(label, style), place);
+        place.x += place.width + 2;
+    }
 }
 
 // --- Меню ---
@@ -574,6 +782,8 @@ fn draw_menu(frame: &mut Frame, area: Rect, app: &App) {
     }
     let selected = (*selected).min(menu.items.len().saturating_sub(1));
     let mut list: Vec<Line> = Vec::new();
+    // Какому пункту принадлежит каждая строка.
+    let mut owners: Vec<Option<usize>> = Vec::new();
     let mut current = 0;
     for (index, item) in menu.items.iter().enumerate() {
         if let Some(section) = &item.section {
@@ -582,13 +792,17 @@ fn draw_menu(frame: &mut Frame, area: Rect, app: &App) {
                 list.push(Line::from(format!(" {row}").fg(Color::Gray)));
             }
         }
+        owners.resize(list.len(), None);
+        owners.push(Some(index));
         let label = format!(" {:<inner_width$} ", item.label);
         if index == selected {
             // Первый пункт виден вместе с заголовком.
             current = if index == 0 { 0 } else { list.len() };
-            list.push(Line::from(label.fg(Color::Black).bg(Color::Gray)));
+            list.push(Line::from(Span::styled(label, palette::SELECTED)));
+        } else if app.points_at(Target::Item(index)) {
+            list.push(Line::from(Span::styled(label, palette::HOVER)));
         } else {
-            list.push(Line::from(label));
+            list.push(Line::from(palette::tint(&label, Style::new())));
         }
     }
     // Заголовок отделяет пункты и без пустой строки.
@@ -601,8 +815,18 @@ fn draw_menu(frame: &mut Frame, area: Rect, app: &App) {
     // Выбранная строка по возможности посередине.
     let first = current.saturating_sub(rows / 2).min(list.len() - rows);
     let hidden = rows < list.len();
-    let mut lines: Vec<Line> = text.into_iter().map(|line| Line::from(format!(" {line}"))).collect();
+    let mut lines: Vec<Line> =
+        text.into_iter().map(|line| Line::from(palette::tint(&format!(" {line}"), Style::new()))).collect();
     lines.extend((0..gap).map(|_| Line::default()));
+    // Мимо меню – то же, что Esc.
+    zone(app, area, Target::Key(KeyCode::Esc));
+    zone(app, popup, Target::Nothing);
+    for (row, owner) in owners.iter().skip(first).take(rows).enumerate() {
+        let y = popup.y + 1 + (lines.len() + row) as u16;
+        if let Some(index) = owner {
+            zone(app, Rect { x: popup.x + 1, y, width: width - 2, height: 1 }, Target::Item(*index));
+        }
+    }
     lines.extend(list.into_iter().skip(first).take(rows));
     let mut block = panel(menu.title).border_style(Style::new().fg(Color::Gray));
     if hidden {
@@ -619,7 +843,7 @@ fn draw_menu(frame: &mut Frame, area: Rect, app: &App) {
 
 // --- Конец ---
 
-fn draw_end(frame: &mut Frame, area: Rect, view: &View) {
+fn draw_end(frame: &mut Frame, area: Rect, app: &App, view: &View) {
     let place = match view.module().report.location {
         Location::At(Place::Rock(id)) => format!("у астероида {}", rock(id)),
         Location::At(Place::Ceres) => "на Церере, что особенно обидно".into(),
@@ -644,6 +868,7 @@ fn draw_end(frame: &mut Frame, area: Rect, view: &View) {
     ];
     let height = lines.len() as u16;
     let middle = Rect { y: area.y + (area.height - height) / 2, height, ..area };
+    zone(app, Rect { y: middle.bottom() - 1, height: 1, ..middle }, Target::Key(KeyCode::Enter));
     frame.render_widget(Paragraph::new(lines).centered(), middle);
 }
 
@@ -651,7 +876,6 @@ fn draw_end(frame: &mut Frame, area: Rect, view: &View) {
 mod tests {
     use super::*;
     use crate::game::Game;
-    use ratatui::crossterm::event::KeyCode;
     use ratatui::{Terminal, backend::TestBackend};
 
     fn rendered(app: &App, width: u16, height: u16) -> String {
@@ -757,7 +981,7 @@ mod tests {
 
     #[test]
     fn low_oxygen_is_visible_without_colour() {
-        let low = |value| gauge("Кислород", value, BREATH_SCALE, String::new(), [10, 30]);
+        let low = |value| gauge("Кислород", palette::OXYGEN, value, BREATH_SCALE, String::new(), [10, 30]);
         assert!(low(9)[1].style.add_modifier.contains(Modifier::REVERSED));
         assert!(!low(10)[1].style.add_modifier.contains(Modifier::REVERSED));
         assert_eq!(
@@ -920,6 +1144,8 @@ mod tests {
         use world::{Command, DAY, Destination, HOUR, Order};
         for seed in 0..200 {
             let mut game = Game::new(seed);
+            // Без соседей мир считается вчетверо быстрее.
+            game.world = world::World::new(seed);
             let ship = game.view().ships[1].id;
             let order = Order::Fly { to: Destination::Ceres };
             game.execute(Command::Order { ship, order, repeat: false, drive: None }).unwrap();
@@ -1015,6 +1241,7 @@ mod tests {
             source: source.into(),
             text: "Мы тебя видим. Свет можешь не гасить".into(),
             tone: Tone::Deadly,
+            city: false,
         };
         let colors = |source| {
             let lines = entry_lines(&entry(source), 30);
@@ -1022,7 +1249,32 @@ mod tests {
             lines[0].spans[1..].iter().map(|span| span.style.fg.unwrap()).collect::<Vec<_>>()
         };
         assert_eq!(colors(PIRATES), [Color::LightRed, Color::LightRed]);
-        assert_eq!(colors("Радар"), [Color::Cyan, Color::LightRed]);
+        assert_eq!(colors("Радар"), [palette::voice("Радар"), Color::LightRed]);
+    }
+
+    #[test]
+    fn every_hint_line_fits_the_smallest_screen() {
+        let width = |app: &App| -> usize {
+            1 + hints(app)
+                .iter()
+                .map(|(key, text, _)| {
+                    let text = if text.is_empty() { 0 } else { text.chars().count() + 1 };
+                    key.chars().count() + text + 1
+                })
+                .sum::<usize>()
+        };
+        let mut app = app();
+        for expanded in [false, true] {
+            app.expanded = expanded;
+            for _ in 0..4 {
+                assert!(width(&app) <= 81, "{:?}: {}", app.window, width(&app));
+                app.press(KeyCode::Tab);
+            }
+        }
+        for key in ['r', 't'] {
+            app.press(KeyCode::Char(key));
+            assert!(width(&app) <= 81, "{key}: {}", width(&app));
+        }
     }
 
     #[test]

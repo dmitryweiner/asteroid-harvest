@@ -51,7 +51,9 @@ impl Game {
     pub fn new(seed: u64) -> Game {
         let mut journal = Journal::default();
         journal.greet();
-        Game { world: World::new(seed), journal, speed: 0, paused: false, debt: 0, fresh: Fresh::default() }
+        let mut world = World::new(seed);
+        world.enliven();
+        Game { world, journal, speed: 0, paused: false, debt: 0, fresh: Fresh::default() }
     }
 
     /// Забирает всё, что случилось с прошлого раза.
@@ -90,16 +92,17 @@ impl Game {
 
     /// Переписывает новости в журнал. Возвращает `true`, если последняя из них – последняя вообще.
     fn take_news(&mut self) -> bool {
-        let events = self.world.take_events();
+        let mut events = self.world.take_events();
+        events.retain(|event| event.owner == ME);
         if events.is_empty() {
             return false;
         }
         let view = self.view();
-        for event in events.iter().filter(|event| event.owner == ME) {
+        for event in &events {
             self.journal.news(&view, event.time, &event.news);
             self.fresh.0.push(Heard::News(event.news.clone()));
         }
-        events.iter().any(|event| event.owner == ME && matches!(event.news, News::Suffocated | News::Killed))
+        events.iter().any(|event| matches!(event.news, News::Suffocated | News::Killed))
     }
 
     pub fn execute(&mut self, command: Command) -> Result<(), Refusal> {
@@ -140,7 +143,7 @@ mod tests {
         game.speed = 4;
         let before = game.journal.entries().len();
         game.advance(Duration::from_secs((10 * DAY / 3600) as u64));
-        assert!((9..=12).contains(&(game.journal.entries().len() - before)));
+        assert!((9..=30).contains(&(game.journal.entries().len() - before)));
     }
 
     #[test]

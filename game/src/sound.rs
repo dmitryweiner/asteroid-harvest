@@ -7,9 +7,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use world::{News, Threat};
+use world::{CityNews, Gossip, News, Threat};
 
 use crate::game::Heard;
 use crate::settings::Volume;
@@ -90,6 +90,15 @@ impl Cue {
             | News::BodySeen { .. }
             | News::HeatSeen { .. }
             | News::Surveyed { .. } => Cue::Telescope,
+            News::City(CityNews::Promo(_)) => Cue::Coin,
+            News::City(_) => Cue::Announcement,
+            News::Neighbour { what, .. } => match what {
+                Gossip::Asks(_) | Gossip::Reminds { .. } => Cue::Trouble,
+                Gossip::Died { .. } => Cue::Broken,
+                Gossip::Gave | Gossip::BoughtHarvester | Gossip::Robbed => Cue::Static,
+                _ => Cue::Hello,
+            },
+            News::AidGiven { .. } => Cue::Done,
             News::LowReturnFuel { .. }
             | News::Exhausted { .. }
             | News::Failed { .. }
@@ -209,7 +218,8 @@ const CALM_GAP: Duration = Duration::from_secs(1);
 /// Динамик пульта.
 pub struct Beeper {
     queue: SyncSender<Cue>,
-    last: Option<Instant>,
+    /// Когда звучал прошлый, от запуска игры.
+    last: Option<Duration>,
     /// Последний звук сыграть не удалось.
     mute: Arc<AtomicBool>,
 }
@@ -231,7 +241,8 @@ impl Beeper {
         self.mute.load(Ordering::Relaxed)
     }
 
-    pub fn play(&mut self, cue: Cue, now: Instant) {
+    /// `now` – сколько времени прошло с запуска.
+    pub fn play(&mut self, cue: Cue, now: Duration) {
         if is_due(cue, self.last, now) {
             self.last = Some(now);
             // Очередь полна – значит, и так слышно достаточно.
@@ -240,8 +251,8 @@ impl Beeper {
     }
 }
 
-fn is_due(cue: Cue, last: Option<Instant>, now: Instant) -> bool {
-    cue.is_alarm() || last.is_none_or(|last| now.duration_since(last) >= CALM_GAP)
+fn is_due(cue: Cue, last: Option<Duration>, now: Duration) -> bool {
+    cue.is_alarm() || last.is_none_or(|last| now.saturating_sub(last) >= CALM_GAP)
 }
 
 /// Mac и Windows: прямо в звуковую карту.
@@ -381,7 +392,7 @@ mod tests {
 
     #[test]
     fn calm_sounds_wait_and_alarms_do_not() {
-        let start = Instant::now();
+        let start = Duration::from_secs(5);
         let soon = start + Duration::from_millis(300);
         assert!(is_due(Cue::Coin, None, start) && !is_due(Cue::Coin, Some(start), soon));
         assert!(is_due(Cue::Oxygen, Some(start), soon));

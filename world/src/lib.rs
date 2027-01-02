@@ -5,12 +5,15 @@
 
 pub mod balance;
 mod base;
+mod brain;
 mod ceres;
 mod charts;
+mod city;
 mod command;
 mod dice;
 mod flight;
 mod goods;
+mod neighbours;
 mod news;
 mod orders;
 mod pirates;
@@ -31,9 +34,11 @@ pub use base::{
 };
 pub use ceres::{Purchase, Warehouse, fuel_cents, propellant_cents};
 pub use charts::{Body, Chart, Look, Search, Watch};
+pub use city::{CityNews, Promo};
 pub use command::{Command, Refusal};
 pub use flight::{Brake, Drive, Flight, Leg, flight, travel_time};
 pub use goods::{Good, Node, Parts, Stock};
+pub use neighbours::{Aid, Debt, Gossip, NeighbourView, Request};
 pub use news::{Event, Failure, News};
 pub use orders::{
     BALLAST, Depot, Destination, Estimate, Order, Task, ballast_to_throw, fuel_in, fuel_to_add, propellant_in,

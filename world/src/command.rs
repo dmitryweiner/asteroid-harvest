@@ -7,6 +7,7 @@ use crate::ceres::{Purchase, Warehouse};
 use crate::charts::Look;
 use crate::flight::Drive;
 use crate::goods::{Good, Node, Stock};
+use crate::neighbours::Aid;
 use crate::news::News;
 use crate::orders::{BALLAST, Destination, Order, Task, pour_back};
 use crate::pirates::{Defence, Guard};
@@ -67,6 +68,16 @@ pub enum Command {
     CastSlugs,
     /// Дежурный приказ противометеоритной системе.
     Guard(Guard),
+    /// Попросить у соседа в долг. Он ответит сразу, а привезёт через неделю.
+    Borrow {
+        from: ProspectorId,
+        aid: Aid,
+        mass: Mass,
+    },
+    /// Отказать соседу, который просит.
+    Decline {
+        who: ProspectorId,
+    },
     /// Приказ в бою.
     Defend(Defence),
     /// Навести телескоп. Прежнее наблюдение прерывается.
@@ -158,6 +169,14 @@ pub enum Refusal {
     AlreadyCalled,
     /// Звать на помощь рано: кислорода хватает и никто не застрял.
     NotInTrouble,
+    /// Сосед не отвечает.
+    NoAnswer,
+    /// Сосед больше не верит: сначала верните долг или помогите ему.
+    NoTrust,
+    /// Соседу самому мало.
+    NeighbourPoor,
+    /// Комбайн соседа занят или сломан.
+    NeighbourBusy,
     /// Стрелять не в кого.
     NoTarget,
     /// Из этого оружия пока не достать.
@@ -229,6 +248,8 @@ impl World {
                 self.ships[home].base.as_mut().expect("у модуля есть хозяйство").guard = guard;
                 Ok(())
             }
+            Command::Borrow { from, aid, mass } => self.borrow_from(owner, from, aid, mass),
+            Command::Decline { who } => self.decline(who),
             Command::Defend(what) => self.defend(owner, what),
             Command::Observe(look) => self.point_telescope(owner, look),
             Command::Repair { ship, node } => {

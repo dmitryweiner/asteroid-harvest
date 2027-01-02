@@ -5,8 +5,10 @@ use serde::{Deserialize, Serialize};
 use crate::balance::*;
 use crate::ceres::Warehouse;
 use crate::charts::Chart;
+use crate::city::City;
 use crate::dice::Dice;
-use crate::goods::{Good, Node};
+use crate::goods::{Good, Node, Stock};
+use crate::neighbours::{Debt, Neighbour};
 use crate::news::Event;
 use crate::pirates::Danger;
 use crate::rocks::{Rock, RockId, RockKind};
@@ -34,8 +36,14 @@ pub struct Prospector {
     /// Долг Церере за помощь.
     #[serde(default)]
     pub debt: i64,
+    /// Что сдал на Цереру с последнего её отчёта.
+    #[serde(default)]
+    pub(crate) delivered: Stock,
     #[serde(default)]
     pub(crate) danger: Danger,
+    /// За этого старателя играет компьютер.
+    #[serde(default)]
+    pub(crate) neighbour: Option<Neighbour>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -50,6 +58,12 @@ pub struct World {
     /// Случайность пиратов. Своя, чтобы остальной мир от них не менялся.
     #[serde(default)]
     pub(crate) pirate_dice: Option<Dice>,
+    /// Церера живёт своей жизнью. `None` – пока никто не вдохнул жизнь в этот мир.
+    #[serde(default)]
+    pub(crate) city: Option<City>,
+    /// Кто из старателей кому должен.
+    #[serde(default)]
+    pub(crate) debts: Vec<Debt>,
 }
 
 impl World {
@@ -63,6 +77,8 @@ impl World {
             ships: Vec::new(),
             events: Vec::new(),
             pirate_dice: None,
+            city: None,
+            debts: Vec::new(),
         };
         world.settle();
         while world.rocks.len() < ROCK_COUNT {
@@ -77,6 +93,18 @@ impl World {
         world
     }
 
+    /// Оживляет мир: город на Церере начинает жить, а рядом селятся соседи. У давно начатой партии это происходит при первом
+    /// запуске новой версии, второй раз ничего не меняет.
+    pub fn enliven(&mut self) {
+        if self.city.is_none() {
+            let seed = self.time as u64 ^ (self.rocks[0].id.0 as u64) << 20;
+            self.city = Some(City::new(self.time, Dice::new(seed)));
+        }
+        if self.prospectors.len() == 1 {
+            self.invite_neighbours();
+        }
+    }
+
     pub fn time(&self) -> Time {
         self.time
     }
@@ -87,6 +115,7 @@ impl World {
         let new_hour = self.time % HOUR == 0;
         if new_hour {
             self.replace_gone_rocks();
+            self.run_city();
         }
         for index in 0..self.ships.len() {
             self.run_power(index);
@@ -107,13 +136,19 @@ impl World {
                 self.check_oxygen(who);
             }
             self.run_pirates(who);
+            self.run_neighbour(who);
         }
     }
 
     /// Новый старатель на богатом углистом астероиде, рядом с которым есть железо-никелевый.
     pub(crate) fn settle(&mut self) {
-        let id = ProspectorId(self.prospectors.len() as u32);
         let home = self.random_point_around(Point::CERES, HOME_DISTANCE);
+        self.settle_at(home);
+    }
+
+    /// То же в указанном месте.
+    pub(crate) fn settle_at(&mut self, home: Point) -> ProspectorId {
+        let id = ProspectorId(self.prospectors.len() as u32);
         let home_rock = self.add_rock(RockKind::RichCarbon, home);
         let metal = loop {
             let place = self.random_point_around(home, FIRST_METAL_DISTANCE);
@@ -140,11 +175,14 @@ impl World {
             charts: Vec::new(),
             help_at: None,
             debt: 0,
+            delivered: Stock::default(),
             danger: Danger::for_newcomer(),
+            neighbour: None,
         });
         // Первый комбайн зовут именно так. Если из букв сложилось слово, то это случайность.
         let name = if id.0 == 0 { "YOLO812".to_string() } else { self.new_name() };
         self.add_ship(id, ShipKind::Harvester, name, place);
+        id
     }
 
     fn add_rock(&mut self, kind: RockKind, place: Point) -> RockId {

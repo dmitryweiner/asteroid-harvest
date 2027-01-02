@@ -18,13 +18,19 @@ pub enum Volume {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// Показывать в журнале разговоры в эфире.
+    /// Показывать в журнале разговоры в эфире. Сначала выключено: шутки быстро приедаются.
     pub ether: bool,
     /// Показывать объявления Цереры. Продажи и оплата видны всегда.
     pub ceres: bool,
+    /// Показывать добрые новости: кто родился, что построили. Об акциях говорят всегда.
+    pub good_news: bool,
     pub volume: Volume,
     /// Замедлять время, когда нападают пираты.
     pub slow_down: bool,
+    /// Открывать окна о важных событиях.
+    pub windows: bool,
+    /// Слушать мышь. Пока она работает, терминал не выделяет текст.
+    pub mouse: bool,
     /// Играть звук не на чем. Это не выбор игрока, поэтому в файл не пишется.
     #[serde(skip)]
     pub mute: bool,
@@ -32,7 +38,16 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { ether: true, ceres: true, volume: Volume::All, slow_down: true, mute: false }
+        Settings {
+            ether: false,
+            ceres: false,
+            good_news: true,
+            volume: Volume::All,
+            slow_down: true,
+            windows: true,
+            mouse: true,
+            mute: false,
+        }
     }
 }
 
@@ -41,7 +56,10 @@ impl Default for Settings {
 pub enum Switch {
     Ether,
     Ceres,
+    GoodNews,
     SlowDown,
+    Windows,
+    Mouse,
     Volume(Volume),
 }
 
@@ -50,7 +68,10 @@ impl Settings {
         match what {
             Switch::Ether => self.ether = !self.ether,
             Switch::Ceres => self.ceres = !self.ceres,
+            Switch::GoodNews => self.good_news = !self.good_news,
             Switch::SlowDown => self.slow_down = !self.slow_down,
+            Switch::Windows => self.windows = !self.windows,
+            Switch::Mouse => self.mouse = !self.mouse,
             Switch::Volume(volume) => self.volume = volume,
         }
     }
@@ -88,8 +109,8 @@ mod tests {
         settings.store(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);
         // Файл от старой версии, где чего-то ещё не было.
-        fs::write(&path, "{\"ceres\":false}").unwrap();
-        assert_eq!(Settings::load(&path), Settings { ceres: false, ..Settings::default() });
+        fs::write(&path, "{\"ceres\":true}").unwrap();
+        assert_eq!(Settings::load(&path), Settings { ceres: true, ..Settings::default() });
         fs::write(&path, "не json").unwrap();
         assert_eq!(Settings::load(&path), Settings::default());
         fs::remove_dir_all(&folder).unwrap();

@@ -138,6 +138,7 @@ fn draw_scope(frame: &mut Frame, area: Rect, eye: &RadarEye, view: &View, dust: 
                     .rock(id)
                     .map_or(('?', Color::Yellow), |rock| (menu::symbol(rock), menu::rock_color(rock))),
                 EchoKind::Ship(_) => ('<', Color::White),
+                EchoKind::Guest(who) => ('‹', menu::guest_color(view, who)),
                 EchoKind::Neighbour => ('>', Color::LightGreen),
                 EchoKind::Stranger => ('!', Color::LightRed),
             };
@@ -180,6 +181,7 @@ fn name(view: &View, echo: &Echo) -> String {
         EchoKind::Ship(id) => {
             view.ship(id).map_or("Чужой корабль".into(), |ship| format::ship(ship).into())
         }
+        EchoKind::Guest(who) => format!("{}, комбайн", menu::guest_name(view, who)),
         EchoKind::Neighbour => "Сосед".into(),
         // Метеориты не тормозят: с этой минуты ясно, кто это.
         EchoKind::Stranger if view.raid.as_ref().is_some_and(|raid| raid.phase != RaidPhase::Coasting) => {
