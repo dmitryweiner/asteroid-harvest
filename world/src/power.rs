@@ -17,13 +17,13 @@ impl World {
         let made = match ship.kind {
             _ if !ship.works(Node::Panels) => 0,
             // Панели ионного двигателя в полёте работают на тягу.
-            ShipKind::Harvester if ship.drive == Drive::Ion && ship.place().is_some() => {
+            ShipKind::Harvester if ship.has_drive(Drive::Ion) && ship.place().is_some() => {
                 HARVESTER_PANELS + ION_PANELS
             }
             ShipKind::Harvester => HARVESTER_PANELS,
             ShipKind::Module => MODULE_PANELS,
         };
-        let reactor = ship.drive == Drive::Fusion && ship.place().is_some() && ship.works(Node::Engine);
+        let reactor = ship.place().is_some() && ship.has_reactor();
         let made = if reactor { made + REACTOR_POWER } else { made };
         // Ионному двигателю модуля нужен весь ток: переработчику ничего не остаётся.
         let thrusting = ship.kind == ShipKind::Module && ship.drive == Drive::Ion && ship.place().is_none();

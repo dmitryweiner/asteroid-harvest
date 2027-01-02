@@ -57,5 +57,10 @@ if args.dump:
     open(args.dump, "wb").write(out)
 restored = termios.tcgetattr(slave) == before
 left = out.rfind(b"\x1b[?1049l") > out.rfind(b"\x1b[?1049h") >= 0
-print(f"код выхода: {code}, режим терминала восстановлен: {restored}, запасной экран закрыт: {left}")
-sys.exit(0 if code is not None and restored and left else 1)
+# Мышь включают при запуске, и если её не выключить, терминал после игры будет печатать мусор на каждый щелчок.
+mouse = out.rfind(b"\x1b[?1000l") > out.rfind(b"\x1b[?1000h") >= 0
+print(
+    f"код выхода: {code}, режим терминала восстановлен: {restored}, запасной экран закрыт: {left}, "
+    f"мышь отпущена: {mouse}"
+)
+sys.exit(0 if code is not None and restored and left and mouse else 1)

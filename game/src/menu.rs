@@ -2,20 +2,22 @@
 
 use ratatui::style::Color;
 use world::balance::{
-    CAST_IRON, CAST_SLUGS, CAST_TIME, HARVESTER_HOLD, LASER_ENERGY, LASER_RANGE, PENSION, PRINT_COST,
-    PRINT_TIME, SLUG_RANGE, SOS_BREATH_DAYS, SOS_COST, SOS_WAIT, SPECTRUM_RANGE, SURVEY_RANGE, engine_price,
-    price,
+    CAST_IRON, CAST_SLUGS, CAST_TIME, DEBT_TIME, EXTRA_HOLD, EXTRA_HOLD_MASS, EXTRA_TANK, EXTRA_TANK_MASS,
+    HARVESTER_HOLD, LASER_ENERGY, LASER_RANGE, PENSION, PRINT_COST, PRINT_TIME, SLUG_RANGE, SOS_BREATH_DAYS,
+    SOS_COST, SOS_WAIT, SPECTRUM_RANGE, SURVEY_RANGE, engine_price, price, upgrade_price,
+};
+use world::{
+    Aid, Body, Command, DAY, Debt, Defence, Depot, Destination, Good, Guard, Location, Look, Mass, Node,
+    Order, Place, Point, Processor, ProspectorId, Purchase, RaidPhase, RaidView, RockId, RockKind, RockView,
+    ShipId, ShipKind, ShipView, Upgrade, View, Warehouse, fuel_from_raw, fuel_per_day, propellant_in,
+    raw_for_fuel,
 };
 use world::{BALLAST, Drive, after_processing, ballast_to_throw, fuel_cents, fuel_in, fuel_to_add};
-use world::{
-    Body, Command, DAY, Defence, Depot, Destination, Good, Guard, Location, Look, Mass, Node, Order, Place,
-    Point, Processor, Purchase, RaidPhase, RaidView, RockId, RockKind, RockView, ShipId, ShipKind, ShipView,
-    View, Warehouse, fuel_from_raw, fuel_per_day, propellant_in, raw_for_fuel,
-};
 
 use crate::format::*;
 use crate::game::{Game, ME};
 use crate::journal::days;
+use crate::neighbours;
 use crate::planets;
 use crate::rock_picture;
 use crate::settings::{Settings, Switch, Volume};
@@ -47,6 +49,14 @@ pub enum Page {
     Repair(ShipId),
     Charge(ShipId),
     Confirm(ShipId, Order, bool),
+    /// То же, но игрок уже выбрал, на каком из двух двигателей лететь.
+    ConfirmOn(ShipId, Order, bool, Drive),
+    /// Перегрузить на другой корабль рядом: кому, что и сколько.
+    TransferTo(ShipId),
+    Transfer(ShipId, ShipId),
+    TransferAmount(ShipId, ShipId, Good),
+    /// Дополнительный трюм и баки. Только на Церере.
+    Upgrade(ShipId),
     Module,
     Print,
     Ceres,
@@ -58,6 +68,11 @@ pub enum Page {
     ThrowGood,
     ThrowAmount(Good),
     Sos,
+    /// Соседи, один из них, сколько у него попросить и чем к нему лететь.
+    Neighbours,
+    Neighbour(ProspectorId),
+    Borrow(ProspectorId, Aid),
+    Deliver(ProspectorId, Aid, Mass),
     /// Пушки, дежурный приказ и бой.
     Defence,
     Telescope,
@@ -80,6 +95,8 @@ pub enum Choice {
     Do(Command),
     /// Выполнить и остаться.
     Tweak(Command),
+    /// Выполнить и вернуться на страницу назад.
+    Apply(Command),
     /// Изменить настройку и остаться.
     Switch(Switch),
     /// Показать снимок астероида.
@@ -150,11 +167,25 @@ impl Menu {
 /// Сколько груза предлагать, тонны.
 const LOADS: [i64; 5] = [1, 2, 5, 10, 20];
 
+/// Сколько груза предлагать этому комбайну: с дополнительным трюмом ещё и полный.
+fn loads_for(view: &View, id: ShipId) -> Vec<Mass> {
+    let full = capacity(view, id);
+    let mut loads: Vec<Mass> = LOADS.map(Mass::tons).into();
+    if !loads.contains(&full) {
+        loads.push(full);
+    }
+    loads
+}
+
+fn capacity(view: &View, id: ShipId) -> Mass {
+    view.ship(id).map_or(HARVESTER_HOLD, |one| one.upgrades.hold_capacity())
+}
+
 pub fn build(page: &Page, game: &Game, settings: &Settings) -> Menu {
     let view = &game.view();
     match page {
         Page::Ships => ships(view),
-        Page::Ship(id) => with_ship(view, *id, |ship| ship_page(view, ship)),
+        Page::Ship(id) => with_ship(view, *id, |ship| ship_page(game, view, ship)),
         Page::MineRock(ship) => {
             let mut menu = Menu::new("Где добывать");
             menu.say(ROCK_LIST);
@@ -170,9 +201,9 @@ pub fn build(page: &Page, game: &Game, settings: &Settings) -> Menu {
             menu.say(format!(
                 "За сутки комбайн добывает {}, в трюм входит {}.",
                 mass(per_day),
-                mass(HARVESTER_HOLD)
+                mass(capacity(view, *ship))
             ));
-            for load in LOADS.map(Mass::tons) {
+            for load in loads_for(view, *ship) {
                 let time = duration(load.times(per_day.per_second_of_day()));
                 let label = format!("{:>5}   копать {time}", mass(load));
                 menu.open(label, Page::MineDeliver(*ship, *rock_id, *what, load));
@@ -200,7 +231,7 @@ pub fn build(page: &Page, game: &Game, settings: &Settings) -> Menu {
                     "{:<14} на складе {:>9}, цена {} за тонну",
                     good(what),
                     mass(amount),
-                    money(price(what).sell * 10)
+                    money(view.sell_cents(what) * 10)
                 );
                 menu.open(label, Page::HaulAmount(*ship, what));
             }
@@ -211,8 +242,8 @@ pub fn build(page: &Page, game: &Game, settings: &Settings) -> Menu {
             if *what == Good::Oxygen {
                 menu.say("Этим кислородом вы дышите. Просто напоминаю.");
             }
-            for load in LOADS.map(Mass::tons) {
-                let income = money(price(*what).sell * load.whole_kg() / 100);
+            for load in loads_for(view, *ship) {
+                let income = money(view.sell_cents(*what) * load.whole_kg() / 100);
                 let order = Order::Haul { good: *what, amount: load };
                 menu.open(format!("{:>5}   это {income}", mass(load)), Page::Confirm(*ship, order, false));
             }
@@ -293,8 +324,17 @@ pub fn build(page: &Page, game: &Game, settings: &Settings) -> Menu {
             }
             menu
         }
-        Page::Confirm(ship, order, repeat) => confirm(game, view, *ship, order, *repeat),
-        Page::Module => module_page(view),
+        Page::Confirm(ship, order, repeat) => confirm(game, view, *ship, order, *repeat, None),
+        Page::ConfirmOn(ship, order, repeat, drive) => {
+            confirm(game, view, *ship, order, *repeat, Some(*drive))
+        }
+        Page::TransferTo(from) => with_ship(view, *from, |ship| transfer_to(view, ship)),
+        Page::Transfer(from, to) => with_ship(view, *from, |ship| transfer_page(view, ship, *to)),
+        Page::TransferAmount(from, to, what) => {
+            with_ship(view, *from, |ship| transfer_amount(view, ship, *to, *what))
+        }
+        Page::Upgrade(ship) => with_ship(view, *ship, |ship| upgrade_page(view, ship)),
+        Page::Module => module_page(game, view),
         Page::Print => {
             let mut menu = Menu::new("Что печатать");
             let cost: Vec<String> = PRINT_COST.iter().map(|(good, mass)| amount(*good, *mass)).collect();
@@ -327,7 +367,7 @@ pub fn build(page: &Page, game: &Game, settings: &Settings) -> Menu {
                     if load > all || (load == all && what == Good::Oxygen) {
                         continue;
                     }
-                    let income = money(price(what).sell * load.whole_kg() / 100);
+                    let income = money(view.sell_cents(what) * load.whole_kg() / 100);
                     let sell = Command::Sell { good: what, mass: load };
                     menu.add(format!("{} за {income}", amount(what, load)), Choice::Tweak(sell));
                 }
@@ -335,6 +375,10 @@ pub fn build(page: &Page, game: &Game, settings: &Settings) -> Menu {
             menu
         }
         Page::Sos => sos_page(view),
+        Page::Neighbours => neighbours_page(view),
+        Page::Neighbour(id) => neighbour_page(view, *id),
+        Page::Borrow(id, what) => borrow_page(view, *id, *what),
+        Page::Deliver(id, what, mass) => deliver_page(view, *id, *what, *mass),
         Page::Defence => defence_page(view),
         Page::Telescope => telescope_page(view),
         Page::Bodies => bodies_page(view),
@@ -459,6 +503,7 @@ fn describe(order: &Order) -> String {
             Destination::Rock(id) => format!("лететь к {}", rock(*id)),
             Destination::Ship(_) => "лететь к застрявшему".into(),
             Destination::Point(_) => "лететь в пустоту".into(),
+            Destination::Prospector(_) => "лететь к соседу".into(),
         },
         Order::Mine { rock: id, good: what, amount: load, deliver } => {
             let to = if *deliver == Depot::Home { "домой" } else { "на Цереру" };
@@ -468,10 +513,134 @@ fn describe(order: &Order) -> String {
         Order::Collect => "забрать заказ с Цереры".into(),
         Order::CollectSome(pick) => format!("забрать с Цереры {}", picked(pick)),
         Order::Rescue { .. } => "выручить застрявшего".into(),
+        Order::Deliver { aid: what, mass, .. } => {
+            format!("отвезти соседу {} и вернуться", neighbours::aid(*what, *mass))
+        }
     }
 }
 
-fn ship_page(view: &View, one: &ShipView) -> Menu {
+/// Корабли, которые стоят в том же месте.
+fn beside<'a>(view: &'a View, one: &ShipView) -> Vec<&'a ShipView> {
+    let here = &one.report.location;
+    let near = |other: &&ShipView| {
+        other.id != one.id && matches!(here, Location::At(_)) && other.report.location == *here
+    };
+    view.ships.iter().filter(near).collect()
+}
+
+/// Предложение вернуться, пока это ещё возможно.
+fn offer_return(menu: &mut Menu, game: &Game, view: &View, one: &ShipView) {
+    if let Some(back) = game.world.turn_back(ME, one.id) {
+        let label = format!("Вернуться назад (передумать можно {})", duration(back.until - view.time));
+        menu.add(label, Choice::Do(Command::TurnBack { ship: one.id }));
+        menu.say(format!(
+            "Если повернуть сейчас, вернётся через {} и сожжёт {} {}. Приказ отменится.",
+            duration(back.arrive - view.time),
+            mass(back.fuel),
+            fuel_of(one.drive)
+        ));
+    }
+}
+
+fn offer_transfer(menu: &mut Menu, view: &View, one: &ShipView) {
+    let has = !one.report.hold.is_empty() || one.report.parts.total() > 0;
+    match beside(view, one).as_slice() {
+        _ if !has || !one.in_touch => {}
+        [] => {}
+        [only] => menu.open(format!("Перегрузить на {}…", to_ship(only)), Page::Transfer(one.id, only.id)),
+        _ => menu.open("Перегрузить на другой корабль…", Page::TransferTo(one.id)),
+    }
+}
+
+/// На что перегружать: «модуль», «YOLO812».
+fn to_ship(one: &ShipView) -> &str {
+    if one.kind == ShipKind::Module { "модуль" } else { ship(one) }
+}
+
+fn transfer_to(view: &View, one: &ShipView) -> Menu {
+    let mut menu = Menu::new("На какой корабль перегрузить");
+    for other in beside(view, one) {
+        menu.open(ship_line(view, other), Page::Transfer(one.id, other.id));
+    }
+    menu
+}
+
+fn transfer_page(view: &View, one: &ShipView, to: ShipId) -> Menu {
+    let Some(other) = view.ship(to) else { return Menu::new("Корабль не найден") };
+    let mut menu = Menu::new(format!("{} → {}", ship(one), ship(other)));
+    if let Some(room) = room(other) {
+        menu.say(format!("В трюм {} войдёт ещё {}.", ship(other), mass(room)));
+    }
+    if one.kind == ShipKind::Module {
+        menu.say(
+            "С запчастями на борту комбайн может слетать к другому, а чинить прикажете оттуда же, из меню.",
+        );
+    }
+    for (what, all) in one.report.hold.iter().filter(|(_, mass)| *mass >= Mass::kg(1)) {
+        let label = format!("{:<20}{:>9}", capitalize(good(what)), mass(all));
+        menu.open(label, Page::TransferAmount(one.id, to, what));
+    }
+    for part in Node::ALL {
+        let count = one.report.parts.count(part);
+        if count > 0 {
+            let label = format!("{:<20}{count:>9}", format!("Запчасть: {}", node(part)));
+            menu.add(label, Choice::Tweak(Command::TransferPart { from: one.id, to, node: part }));
+        }
+    }
+    if menu.items.is_empty() {
+        menu.say("Больше перегружать нечего.");
+    }
+    menu
+}
+
+/// Сколько ещё войдёт в трюм. У модуля склад не ограничен.
+fn room(one: &ShipView) -> Option<Mass> {
+    let taken = one.report.hold.total() + one.report.parts.mass();
+    (one.kind == ShipKind::Harvester).then(|| (one.upgrades.hold_capacity() - taken).or_zero())
+}
+
+fn transfer_amount(view: &View, one: &ShipView, to: ShipId, what: Good) -> Menu {
+    let mut menu = Menu::new(format!("Сколько {} перегрузить", genitive(what)));
+    let all = one.report.hold[what];
+    let most = view.ship(to).and_then(room).map_or(all, |room| all.min(room));
+    menu.say(format!("Есть {}, поместится {}.", mass(all), mass(most)));
+    if what == Good::Oxygen && one.kind == ShipKind::Module {
+        menu.say("Этим кислородом вы дышите. Просто напоминаю.");
+    }
+    let mut add = |label: String, load: Mass| {
+        let give = Command::Transfer { from: one.id, to, good: what, mass: load };
+        menu.add(label, Choice::Apply(give));
+    };
+    // Весь кислород со склада одним нажатием не отдают.
+    if !(what == Good::Oxygen && one.kind == ShipKind::Module) {
+        add(format!("Всё, что поместится, {}", mass(most)), most);
+    }
+    for load in [Mass::kg(100)].into_iter().chain(LOADS.map(Mass::tons)).filter(|load| *load < most) {
+        add(mass(load), load);
+    }
+    menu
+}
+
+fn upgrade_page(view: &View, one: &ShipView) -> Menu {
+    let mut menu = Menu::new(format!("Дополнить {}", ship(one)));
+    menu.say(format!("У вас {}. Каждое ставят один раз.", money(view.money)));
+    menu.say("С полным большим трюмом издалека в обычные баки горючего не влезет: к трюму нужны и баки.");
+    for (what, more, own) in
+        [(Upgrade::Hold, EXTRA_HOLD, EXTRA_HOLD_MASS), (Upgrade::Tank, EXTRA_TANK, EXTRA_TANK_MASS)]
+    {
+        let name = capitalize(upgrade(what));
+        if one.upgrades.has(what) {
+            menu.add(format!("{name}: уже стоит"), Choice::Explain("Второй такой не поставить".into()));
+        } else {
+            let cost = money(upgrade_price(what));
+            let label = format!("{name}: +{}, весит {}, {cost}", mass(more), mass(own));
+            menu.add(label, Choice::Tweak(Command::Upgrade { ship: one.id, what }));
+        }
+    }
+    menu
+}
+
+fn ship_page(game: &Game, view: &View, one: &ShipView) -> Menu {
     let mut menu = Menu { ship: Some(one.id), ..Menu::new(ship(one)) };
     let report = &one.report;
     if !one.in_touch {
@@ -497,11 +666,12 @@ fn ship_page(view: &View, one: &ShipView) -> Menu {
     if one.kind == ShipKind::Harvester {
         let fuel = capitalize(fuel_of(one.drive));
         menu.say(format!(
-            "{fuel} в баках {}, в трюме {}. Двигатель {}.",
+            "{fuel} в баках {}, в трюме {}. {}.",
             mass(report.propellant),
             cargo(one),
-            engine(one.drive)
+            engines(one)
         ));
+        offer_return(&mut menu, game, view, one);
         menu.open("Добывать…", Page::MineRock(id));
         menu.open("Отвезти со склада на Цереру…", Page::HaulGood(id));
         menu.open("Забрать заказ с Цереры…", Page::Collect(id, Warehouse::default()));
@@ -516,8 +686,12 @@ fn ship_page(view: &View, one: &ShipView) -> Menu {
         menu.open(format!("Слить {what} на склад…"), Page::Drain(id));
     }
     if one.in_touch && report.location == Location::At(Place::Ceres) {
-        menu.open("Сменить двигатель…", Page::Refit(id));
+        menu.open("Двигатели…", Page::Refit(id));
+        if one.kind == ShipKind::Harvester {
+            menu.open("Дополнительный трюм и баки…", Page::Upgrade(id));
+        }
     }
+    offer_transfer(&mut menu, view, one);
     if one.kind == ShipKind::Harvester && one.home && !report.hold.is_empty() {
         menu.add("Выгрузить на склад", Choice::Do(Command::Unload { ship: id }));
     }
@@ -547,10 +721,8 @@ fn fly_page(view: &View, one: &ShipView) -> Menu {
         go("Домой", Destination::Home);
     }
     go("На Цереру", Destination::Ceres);
-    if one.kind == ShipKind::Module {
-        for other in view.harvesters().filter(|other| !other.home) {
-            go(&format!("К {}", ship(other)), Destination::Ship(other.id));
-        }
+    for other in view.harvesters().filter(|other| !other.home && other.id != one.id) {
+        go(&format!("К {}", ship(other)), Destination::Ship(other.id));
     }
     go("За край карты. Там ничего нет", Destination::Point(Point::km(4_000_000, 0)));
     menu.open("К астероиду…", Page::FlyRock(one.id));
@@ -608,7 +780,7 @@ fn drain_page(one: &ShipView) -> Menu {
 }
 
 /// Выбранное словами: «2 т метана, бур, передатчик ×2».
-fn picked(pick: &Warehouse) -> String {
+pub fn picked(pick: &Warehouse) -> String {
     let goods = pick.goods.iter().map(|(good, mass)| amount(good, mass));
     let parts = Node::ALL.into_iter().filter_map(|part| match pick.parts.count(part) {
         0 => None,
@@ -625,7 +797,7 @@ fn collect_page(view: &View, one: &ShipView, pick: &Warehouse) -> Menu {
     let ready = &view.warehouse;
     // Пока выбирали, другой комбайн мог что-то увезти.
     let pick = ready.common(pick);
-    let room = (HARVESTER_HOLD - one.report.hold.total() - one.report.parts.mass()).or_zero();
+    let room = (one.upgrades.hold_capacity() - one.report.hold.total() - one.report.parts.mass()).or_zero();
     if ready.is_empty() {
         menu.say("Сейчас на складе Цереры для вас ничего нет.");
     } else if module {
@@ -705,14 +877,32 @@ fn engine_words(drive: Drive) -> &'static str {
     }
 }
 
+/// Какие двигатели стоят: «Двигатель ионный», «Двигатели: ионный и термоядерный».
+fn engines(one: &ShipView) -> String {
+    match &one.spare {
+        None => format!("Двигатель {}", engine(one.drive)),
+        Some(spare) => format!("Двигатели: {} и {}", engine(one.drive), engine(spare.drive)),
+    }
+}
+
 fn refit_page(view: &View, one: &ShipView) -> Menu {
     let mut menu = Menu::new(format!("{}: двигатель", ship(one)));
-    menu.say(format!("Сейчас {}. У вас {}.", engine(one.drive), money(view.money)));
+    menu.say(format!("{}. У вас {}.", engines(one), money(view.money)));
     menu.say(
         "Старый двигатель останется на Церере, а то, что в баках, она купит, если новому это не подходит.",
     );
-    menu.say("Ионный выгоден, когда комбайнов много и переработчик не успевает делать горючее на всех.");
-    for drive in Drive::ALL.into_iter().filter(|drive| *drive != one.drive) {
+    if one.drive.burns_water() && one.spare.is_none() {
+        menu.say("Ионный и термоядерный можно поставить вместе: на каком лететь, решите в каждом приказе.");
+    } else if one.spare.is_none() {
+        menu.say("Ионный выгоден, когда комбайнов много и переработчик не успевает делать горючее на всех.");
+    }
+    let fitted = |drive| one.drive == drive || one.spare.as_ref().is_some_and(|spare| spare.drive == drive);
+    for drive in Drive::ALL.into_iter().filter(|drive| !fitted(*drive)) {
+        if one.drive.burns_water() && drive.burns_water() {
+            let label =
+                format!("Добавить {} к тому, что есть, {}", engine(drive), money(engine_price(drive)));
+            menu.add(label, Choice::Do(Command::AddEngine { ship: one.id, drive }));
+        }
         let label = format!(
             "{:<13}{:>12}  {}",
             capitalize(engine(drive)),
@@ -740,15 +930,19 @@ fn repair_page(view: &View, one: &ShipView) -> Menu {
         } else {
             format!("износ {}%", one.report.wear[part as usize])
         };
-        let spare = view.module().report.parts.count(part);
-        let label = format!("{:<18} {state:<11} запчастей {spare}", node(part));
+        let spare: u32 =
+            beside(view, one).into_iter().chain([one]).map(|near| near.report.parts.count(part)).sum();
+        let label = format!("{:<18} {state:<11} запчастей рядом {spare}", node(part));
         menu.add(label, Choice::Do(Command::Repair { ship: one.id, node: part }));
     }
     menu
 }
 
-fn confirm(game: &Game, view: &View, id: ShipId, order: &Order, repeat: bool) -> Menu {
+fn confirm(game: &Game, view: &View, id: ShipId, order: &Order, repeat: bool, chosen: Option<Drive>) -> Menu {
     let Some(one) = view.ship(id) else { return Menu::new("Корабль не найден") };
+    let drive = chosen.unwrap_or(one.drive);
+    let one = &ShipView { drive, ..one.clone() };
+    let view = &without_aid(view, order);
     let mut menu =
         Menu::new(format!("Приказ для {}", if one.kind == ShipKind::Module { "модуля" } else { ship(one) }));
     menu.say(format!("{}{}.", capitalize(&describe(order)), if repeat { ", и так по кругу" } else { "" }));
@@ -758,9 +952,9 @@ fn confirm(game: &Game, view: &View, id: ShipId, order: &Order, repeat: bool) ->
         other => other.clone(),
     };
     let slow = one.drive == Drive::Ion;
-    let there = game.world.estimate(ME, id, &to_rock).filter(|_| slow);
+    let there = game.world.estimate_on(ME, id, &to_rock, drive).filter(|_| slow);
     let flight_time = there.map_or(0, |estimate| estimate.duration);
-    match game.world.estimate(ME, id, order) {
+    match game.world.estimate_on(ME, id, order, drive) {
         None => menu.say("Корабль не отвечает. Приказ отправим, а услышит ли он, неизвестно."),
         Some(estimate) => {
             menu.say(format!("Займёт {}.", duration(estimate.duration)));
@@ -786,10 +980,36 @@ fn confirm(game: &Game, view: &View, id: ShipId, order: &Order, repeat: bool) ->
     {
         menu.say("Данные об астероиде старые, можно и не найти. Лучше сначала навести телескоп.");
     }
-    let command = Command::Order { ship: id, order: order.clone(), repeat };
+    let command = Command::Order { ship: id, order: order.clone(), repeat, drive: chosen };
     menu.add("Выполнять", Choice::Do(command));
     menu.add("Передумал", Choice::Close);
+    if let Some(spare) =
+        view.ship(id).and_then(|one| one.spare.as_ref().map(|spare| [one.drive, spare.drive]))
+    {
+        for which in Drive::ALL.into_iter().filter(|which| spare.contains(which)) {
+            let mark = if which == drive { "●" } else { "○" };
+            let cost = game.world.estimate_on(ME, id, order, which).map_or(String::new(), |estimate| {
+                format!("{}, {} воды", duration(estimate.duration), mass(estimate.fuel))
+            });
+            let label = format!("{mark} {:<14}{cost}", capitalize(engine(which)));
+            menu.add(label, Choice::Turn(Page::ConfirmOn(id, order.clone(), repeat, which)));
+            if which == Drive::Ion {
+                menu.head(Section::new("На чём лететь", (String::new(), Color::Gray)));
+            }
+        }
+    }
     menu
+}
+
+/// Каким станет склад, когда с него заберут груз для соседа: на дорогу останется меньше.
+fn without_aid(view: &View, order: &Order) -> View {
+    let mut view = view.clone();
+    if let Order::Deliver { aid: what, mass, .. } = order {
+        for (good, mass) in what.portion(*mass).iter() {
+            view.ships[0].report.hold.take(good, mass);
+        }
+    }
+    view
 }
 
 /// Сколько горючего не хватает на вылет с обратной дорогой.
@@ -972,7 +1192,7 @@ fn throw_amount(view: &View, what: Good) -> Menu {
     let all = report.hold[what];
     menu.say(format!("На складе {}. Обратно не вернуть. Справа – сколько за это дала бы Церера.", mass(all)));
     let mut add = |label: String, load: Mass, tail: &str| {
-        let income = money(price(what).sell * load.whole_kg() / 100);
+        let income = money(view.sell_cents(what) * load.whole_kg() / 100);
         let throw = Command::Throw { good: what, mass: load };
         menu.add(format!("{label:<10}{income:>12}{tail}"), Choice::Do(throw));
     };
@@ -1081,7 +1301,7 @@ fn printer(view: &View) -> Section {
     }
 }
 
-fn module_page(view: &View) -> Menu {
+fn module_page(game: &Game, view: &View) -> Menu {
     let module = view.module();
     let mut menu = Menu { ship: Some(module.id), ..Menu::new("Модуль") };
     let hold = &module.report.hold;
@@ -1117,20 +1337,131 @@ fn module_page(view: &View) -> Menu {
         menu.head(Section::new("Церера", ("модуль у причала".into(), Color::Green)));
         menu.open("Продать со склада…", Page::SellGood);
         menu.open("Забрать заказ…", Page::Collect(module.id, Warehouse::default()));
-        menu.open("Сменить двигатель…", Page::Refit(module.id));
+        menu.open("Двигатели…", Page::Refit(module.id));
     }
     menu.open("Починить модуль…", Page::Repair(module.id));
-    let engine = if module.drive == Drive::Methane {
-        String::new()
-    } else {
-        format!("двигатель {}", engine(module.drive))
-    };
+    let engine = if module.drive == Drive::Methane { String::new() } else { engines(module).to_lowercase() };
     menu.head(Section::new("Модуль", (engine, Color::Gray)));
+    offer_return(&mut menu, game, view, module);
     menu.open("Лететь…", Page::Fly(module.id));
+    offer_transfer(&mut menu, view, module);
     menu.open("Поделиться зарядом…", Page::Charge(module.id));
     menu.open("Выбросить со склада…", Page::ThrowGood);
     menu.open("Сигнал бедствия…", Page::Sos);
     menu.open("Защита от пиратов…", Page::Defence);
+    menu
+}
+
+pub fn guest_name(view: &View, who: ProspectorId) -> &'static str {
+    view.neighbour(who).map_or("Сосед", |one| neighbours::persona(one.persona).name)
+}
+
+pub fn guest_color(view: &View, who: ProspectorId) -> Color {
+    view.neighbour(who).map_or(Color::White, |one| neighbours::persona(one.persona).color)
+}
+
+/// Долги словами: «5 т воды и 200 кг кислорода».
+fn debts(list: &[Debt]) -> String {
+    list.iter().map(|debt| neighbours::aid(debt.aid, debt.mass)).collect::<Vec<_>>().join(" и ")
+}
+
+fn neighbours_page(view: &View) -> Menu {
+    let mut menu = Menu::new("Соседи");
+    menu.say("Бывшие коллеги по Земле, теперь по Поясу. До каждого примерно неделя пути.");
+    for one in &view.neighbours {
+        let name = neighbours::persona(one.persona).name;
+        let away = distance(one.place.distance(view.module().place));
+        let state = match (&one.request, one.owed.as_slice(), one.owes.as_slice()) {
+            _ if !one.alive => "больше не отвечает".into(),
+            _ if one.silent => "молчит".into(),
+            (Some(request), ..) => format!("просит {}", neighbours::aid(request.aid, request.mass)),
+            (None, [], []) => "всё в порядке".into(),
+            (None, [], owes) => format!("должен вам {}", debts(owes)),
+            (None, owed, _) => format!("ждёт от вас {}", debts(owed)),
+        };
+        menu.open(format!("{name:<10}{away:>13}   {state}"), Page::Neighbour(one.id));
+    }
+    menu
+}
+
+fn neighbour_page(view: &View, id: ProspectorId) -> Menu {
+    let Some(one) = view.neighbour(id) else { return Menu::new("Сосед не найден") };
+    let persona = neighbours::persona(one.persona);
+    let mut menu = Menu::new(persona.name);
+    menu.say(format!("{}.", persona.was));
+    menu.say(format!("До модуля {}.", distance(one.place.distance(view.module().place))));
+    if !one.alive {
+        menu.say("Модуль стоит пустой. Кактус кто-то должен поливать, но уже некому.");
+        menu.add("Жаль", Choice::Close);
+        return menu;
+    }
+    if one.silent {
+        menu.say("На связь не выходит: может, передатчик, а может, батарея.");
+    }
+    if let Some(request) = one.request {
+        let left = duration((request.until - view.time).max(0));
+        menu.say(format!("Просит {}. Подождёт ещё {left}.", neighbours::aid(request.aid, request.mass)));
+        let label = format!("Отвезти {}…", neighbours::aid(request.aid, request.mass));
+        menu.open(label, Page::Deliver(id, request.aid, request.mass));
+        menu.add("Отказать", Choice::Do(Command::Decline { who: id }));
+    }
+    for debt in &one.owed {
+        let what = neighbours::aid(debt.aid, debt.mass);
+        let left = debt.due - view.time;
+        menu.say(if left > 0 {
+            format!("За вами {what}, вернуть за {}.", duration(left))
+        } else {
+            format!("За вами {what}, и срок давно вышел.")
+        });
+        menu.open(format!("Вернуть долг, {what}…"), Page::Deliver(id, debt.aid, debt.mass));
+    }
+    if !one.owes.is_empty() {
+        menu.say(format!("За соседом {}. Вернёт сам, когда накопит.", debts(&one.owes)));
+    }
+    if !one.trusts {
+        menu.say("В долг больше не даст: верните прежний или ответьте на просьбу.");
+    }
+    for what in Aid::ALL {
+        menu.open(format!("Попросить в долг {}…", neighbours::aid_name(what)), Page::Borrow(id, what));
+    }
+    menu
+}
+
+fn borrow_page(view: &View, id: ProspectorId, what: Aid) -> Menu {
+    let name = guest_name(view, id);
+    let mut menu = Menu::new(format!("{name}: сколько {} попросить", neighbours::aid_name(what)));
+    menu.say("Привезёт комбайн соседа, примерно через неделю. Отвезти обратно надо будет самим.");
+    menu.say(format!("Вернуть то же самое за {}.", duration(DEBT_TIME)));
+    let loads = match what {
+        Aid::Water => [1000, 2000, 5000, 10_000],
+        Aid::Oxygen => [50, 100, 200, 500],
+        Aid::Fuel => [1000, 2000, 5000, 10_000],
+    };
+    for mass in loads.map(Mass::kg) {
+        let mut label = format!("{:>7}", crate::format::mass(mass));
+        if what == Aid::Oxygen {
+            label += &format!("   дышать {}", days(world::breath_days(mass)));
+        }
+        menu.add(label, Choice::Do(Command::Borrow { from: id, aid: what, mass }));
+    }
+    menu
+}
+
+/// Каким комбайном везти.
+fn deliver_page(view: &View, to: ProspectorId, what: Aid, load: Mass) -> Menu {
+    let mut menu = Menu::new(format!("Отвезти {}", neighbours::aid(what, load)));
+    menu.say(format!(
+        "Получает {}. Груз возьмут со склада модуля, дорога за ваш счёт.",
+        guest_name(view, to)
+    ));
+    for one in view.harvesters() {
+        let order = Order::Deliver { to, aid: what, mass: load };
+        menu.open(ship_line(view, one), Page::Confirm(one.id, order, false));
+    }
+    if menu.items.is_empty() {
+        menu.say("Везти не на чем.");
+        menu.add("Жаль", Choice::Close);
+    }
     menu
 }
 
@@ -1254,9 +1585,17 @@ fn ceres_page(view: &View) -> Menu {
     }
     let share = view.money * 100 / PENSION;
     menu.say(format!("У вас {}. До пенсии нужно {}, это {share}%.", money(view.money), money(PENSION)));
+    if let Some(promo) = view.promo {
+        menu.say(format!(
+            "Акция: {} на {}% дороже, ещё {}.",
+            good(promo.good),
+            promo.percent,
+            duration(promo.until - view.time)
+        ));
+    }
     let prices: Vec<String> = Good::ALL
         .into_iter()
-        .map(|what| format!("{} {}", good(what), number(price(what).sell * 10)))
+        .map(|what| format!("{} {}", good(what), number(view.sell_cents(what) * 10)))
         .collect();
     menu.say(format!("Берут, кр за тонну: {}.", prices.join(", ")));
     if !view.warehouse.is_empty() {
@@ -1458,7 +1797,7 @@ pub fn look(view: &View, look: Look) -> String {
 /// Справка по темам. Каждая помещается на самый маленький экран.
 const ENGINES_HELP: usize = 5;
 
-pub const HELP: [(&str, &[&str]); 6] = [
+pub const HELP: [(&str, &[&str]); 7] = [
     (
         "Как здесь жить",
         &[
@@ -1474,9 +1813,10 @@ pub const HELP: [(&str, &[&str]); 6] = [
         "Окна и карта",
         &[
             "Tab и Shift+Tab выбирают окно, Enter раскрывает его и сворачивает. Журнал листают стрелки.",
-            "O – настройки: можно скрыть болтовню в эфире и объявления Цереры, убавить звук.",
+            "Мышь: щёлкайте по окнам, пунктам меню, подсказкам внизу и знакам на карте. Колесо листает и меняет масштаб, правая кнопка – назад.",
+            "O – настройки: там включаются разговоры в эфире и шутки Цереры, убавляется звук, отключаются окна.",
             "Карта: + и - меняют масштаб. Когда карта активна, стрелки её двигают, а 0 возвращает к модулю.",
-            "Знаки: C Церера, @ модуль, < комбайн, # железо, o углистый богатый, * лёд, запятая – просто камень, · состав неизвестен, ? данные устарели.",
+            "Знаки: C Церера, @ модуль, < комбайн, & сосед, # железо, o углистый богатый, * лёд, запятая – просто камень, · состав неизвестен, ? данные устарели.",
         ],
     ),
     (
@@ -1514,6 +1854,18 @@ pub const HELP: [(&str, &[&str]); 6] = [
             "Метановый есть у всех. Миллион километров за 12 суток, но горючего уходит почти столько же, сколько весит корабль.",
             "Ионный летит в три-пять раз дольше: чем тяжелее груз, тем медленнее. Тонны воды хватает на миллион километров. Ему нужны целые панели, и от пиратов на нём не уйти.",
             "Термоядерный: миллион километров за 3–5 суток, тоже на воде. Стоит как пенсия, зато на стоянке даёт ток.",
+            "Ионный и термоядерный можно поставить вместе, тогда двигатель выбирают в каждом приказе.",
+            "Повернуть назад можно, пока хватает топлива: обычно в первые минуты разгона. Пункт есть в меню корабля.",
+        ],
+    ),
+    (
+        "Соседи",
+        &[
+            "N – соседи. Они такие же старатели: копают, торгуют, отбиваются от пиратов и могут погибнуть.",
+            "У них можно попросить в долг воды, кислорода или горючего. Привезут через неделю.",
+            "Долг возвращают тем же товаром за 120 суток, везёте вы сами. Не вернёте – больше не дадут.",
+            "Сосед тоже может попросить. Отказать можно, но второй отказ подряд он запомнит.",
+            "Церера иногда платит дороже обычного. Об акции она объявит сама, а цены всегда есть в её меню: C.",
         ],
     ),
 ];
@@ -1534,8 +1886,13 @@ fn settings_page(settings: &Settings) -> Menu {
     let mut line =
         |on, label: &str, switch| menu.add(format!("{} {label}", mark(on)), Choice::Switch(switch));
     line(settings.ether, "Журнал: разговоры в эфире", Switch::Ether);
-    line(settings.ceres, "Журнал: объявления Цереры", Switch::Ceres);
+    line(settings.ceres, "Журнал: шутки Цереры", Switch::Ceres);
+    line(settings.good_news, "Журнал: добрые новости Цереры", Switch::GoodNews);
     line(settings.slow_down, "Время: замедлять до ×60, когда нападают пираты", Switch::SlowDown);
+    line(settings.windows, "Окна: сообщать о важных событиях", Switch::Windows);
+    if cfg!(not(target_arch = "wasm32")) {
+        line(settings.mouse, "Мышь. С ней терминал не выделяет текст", Switch::Mouse);
+    }
     for (volume, label) in [
         (Volume::All, "Звук: все события"),
         (Volume::Alarms, "Звук: только тревоги"),
@@ -1595,7 +1952,7 @@ mod tests {
         // За четверо суток он накопает 16 т воды.
         let rock = game.view().rocks[0].chart.rock;
         let dig = Order::Mine { rock, good: Good::Water, amount: Mass::tons(20), deliver: Depot::Home };
-        game.execute(Command::Order { ship, order: dig, repeat: false }).unwrap();
+        game.execute(Command::Order { ship, order: dig, repeat: false, drive: None }).unwrap();
         game.speed = 4;
         game.advance(Duration::from_secs(4 * 24));
         let loaded = text(&trip(&game), &game);
@@ -1675,7 +2032,7 @@ mod tests {
         }
         assert!(!advice.contains("добудьте") && !advice.contains("выгрузить"), "{advice}");
 
-        game.execute(Command::Order { ship, order, repeat: false }).unwrap();
+        game.execute(Command::Order { ship, order, repeat: false, drive: None }).unwrap();
         game.advance(Duration::from_secs(1));
         assert!(game.journal.entries().last().unwrap().text.contains("Если выбросить"));
 
@@ -1724,7 +2081,7 @@ mod tests {
         let (ship, rock) = (game.view().ships[1].id, game.view().rocks[0].chart.rock);
         for good in [Good::Water, Good::Hydrocarbons] {
             let order = Order::Mine { rock, good, amount: Mass::tons(5), deliver: Depot::Home };
-            game.execute(Command::Order { ship, order, repeat: false }).unwrap();
+            game.execute(Command::Order { ship, order, repeat: false, drive: None }).unwrap();
             game.speed = 4;
             game.advance(Duration::from_secs(4 * 24));
         }
@@ -1765,7 +2122,7 @@ mod tests {
         let mut game = Game::new(812);
         let (ship, rock) = (game.view().ships[1].id, game.view().rocks[0].chart.rock);
         let order = Order::Mine { rock, good: Good::Water, amount: Mass::tons(20), deliver: Depot::Home };
-        game.execute(Command::Order { ship, order, repeat: false }).unwrap();
+        game.execute(Command::Order { ship, order, repeat: false, drive: None }).unwrap();
         game.execute(Command::SetProcessor(Processor::Fuel)).unwrap();
         game.speed = 4;
         game.advance(Duration::from_secs(7 * 24));
@@ -1817,8 +2174,7 @@ mod tests {
 
     #[test]
     fn engine_is_changed_only_on_ceres() {
-        let has =
-            |game: &Game, page: &Page| labels(game, page).iter().any(|label| label.contains("двигатель…"));
+        let has = |game: &Game, page: &Page| labels(game, page).iter().any(|label| label == "Двигатели…");
         let home = Game::new(812);
         let ship = home.view().ships[1].id;
         assert!(!has(&home, &Page::Ship(ship)) && !has(&home, &Page::Module));
@@ -1853,5 +2209,29 @@ mod tests {
                 .any(|label| label.starts_with(&capitalize(engine(drive))))
         });
         assert!(ion && !fusion, "нынешний двигатель не предлагают");
+    }
+
+    #[test]
+    fn twin_engines_are_chosen_in_every_order() {
+        let mut game = Game::new(812);
+        let mut save = serde_json::to_value(&game).unwrap();
+        let ship = &mut save["world"]["ships"][1];
+        ship["drive"] = "Ion".into();
+        ship["spare"] = serde_json::json!({"drive": "Fusion", "wear": world::Wear::default()});
+        save["world"]["ships"][0]["hold"][3] = 40_000_000_000_000_i64.into();
+        game = serde_json::from_value(save).unwrap();
+        let id = game.view().ships[1].id;
+        let order = Order::Fly { to: Destination::Ceres };
+        let menu = build(&Page::Confirm(id, order, false), &game, &Settings::default());
+        let labels: Vec<&str> = menu.items.iter().map(|item| item.label.as_str()).collect();
+        assert!(labels[2].starts_with("● Ионный") && labels[3].starts_with("○ Термоядерный"), "{labels:?}");
+        let Choice::Turn(page) = menu.items[3].choice.clone() else { panic!() };
+        let menu = build(&page, &game, &Settings::default());
+        assert!(menu.items[3].label.starts_with("●"), "{}", menu.items[3].label);
+        let Choice::Do(command) = menu.items[0].choice.clone() else { panic!() };
+        game.execute(command).unwrap();
+        game.speed = 2;
+        game.advance(Duration::from_secs(1));
+        assert_eq!(game.view().ships[1].drive, Drive::Fusion);
     }
 }

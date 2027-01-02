@@ -2,13 +2,15 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::ceres::Purchase;
+use crate::ceres::{Purchase, Warehouse};
 use crate::charts::Body;
+use crate::city::CityNews;
 use crate::flight::Drive;
 use crate::goods::{Good, Node, Stock};
+use crate::neighbours::{Aid, Gossip};
 use crate::pirates::Threat;
 use crate::rocks::{RockId, RockKind};
-use crate::ships::{Place, Ship, ShipId, ShipKind};
+use crate::ships::{Place, Ship, ShipId, ShipKind, Upgrade};
 use crate::units::{Mass, Time};
 use crate::world::{ProspectorId, World};
 
@@ -35,6 +37,8 @@ pub enum Failure {
     TooSlowToFlee,
     /// Того, кого летели выручать, на месте нет.
     ShipNotFound,
+    /// Соседа, которому везли помощь, на месте нет.
+    NeighbourGone,
     RockNotFound,
 }
 
@@ -135,9 +139,46 @@ pub enum News {
         paid: i64,
         refund: i64,
     },
+    /// К первому двигателю поставили второй.
+    EngineAdded {
+        ship: ShipId,
+        drive: Drive,
+        paid: i64,
+    },
+    Upgraded {
+        ship: ShipId,
+        what: Upgrade,
+        paid: i64,
+    },
+    /// Груз и запчасти перешли с корабля на корабль.
+    Transferred {
+        from: ShipId,
+        to: ShipId,
+        cargo: Warehouse,
+    },
+    /// Корабль повернул назад.
+    TurnedBack {
+        ship: ShipId,
+        to: Place,
+        arrive: Time,
+    },
     Introduced {
         ship: ShipId,
     },
+    /// Говорит сосед, или говорят о нём.
+    Neighbour {
+        who: ProspectorId,
+        what: Gossip,
+    },
+    /// Комбайн отдал соседу то, что вёз.
+    AidGiven {
+        ship: ShipId,
+        to: ProspectorId,
+        aid: Aid,
+        mass: Mass,
+    },
+    /// Новость с Цереры, добрая.
+    City(CityNews),
     /// Сломался узел. О передатчике такой новости не бывает.
     Broken {
         ship: ShipId,
@@ -283,6 +324,9 @@ pub struct Event {
 impl World {
     /// Старатель узнаёт новость сам или от Цереры.
     pub(crate) fn tell(&mut self, owner: ProspectorId, news: News) {
+        if self.is_neighbour(owner) {
+            return self.overhear(owner, &news);
+        }
         self.events.push(Event { time: self.time, owner, news });
     }
 

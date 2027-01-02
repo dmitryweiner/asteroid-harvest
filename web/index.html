@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Asteroid Harvest</title>
+    <meta
+      name="description"
+      content="Медленная и научно правдоподобная игра про старателя в поясе астероидов. Весь пульт – псевдографика."
+    />
+    <meta name="theme-color" content="#0d0f14" />
+    <link rel="icon" href="icon.svg" type="image/svg+xml" />
+    <style>
+      body {
+        display: flex;
+        flex-direction: column;
+        margin: 0;
+        height: 100vh;
+        height: 100dvh;
+        overflow: hidden;
+        overscroll-behavior: none;
+        background: #0d0f14;
+        color: #cdd1d8;
+        font: 16px/1.5 Menlo, Consolas, 'DejaVu Sans Mono', monospace;
+      }
+      #screen {
+        flex: 1;
+        min-height: 0;
+        width: 100%;
+        touch-action: none;
+        user-select: none;
+        -webkit-user-select: none;
+        -webkit-touch-callout: none;
+      }
+      #message {
+        position: fixed;
+        inset: 0;
+        display: grid;
+        place-content: center;
+        padding: 2em;
+        text-align: center;
+        background: #0d0f14;
+      }
+      #message[hidden] {
+        display: none;
+      }
+      /* Стоя на телефоне всё помещается, но буквы очень мелкие. */
+      #turn {
+        display: none;
+      }
+      @media (max-width: 600px) and (orientation: portrait) {
+        #turn {
+          display: block;
+          padding: 0.5em 1em;
+          font-size: 14px;
+          text-align: center;
+          background: #1c2230;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="screen" aria-label="Пульт старателя"></canvas>
+    <div id="turn">Поверните телефон: лёжа буквы вдвое крупнее</div>
+    <div id="message">Расконсервируем модуль…</div>
+    <noscript>Игре нужен JavaScript. Без него она есть для Linux, Mac и Windows: github.com/dmitryweiner/asteroid-harvest</noscript>
+    <script type="module">
+      import init from './asteroid-harvest.js';
+      init().catch((error) => {
+        const message = document.getElementById('message');
+        message.hidden = false;
+        message.textContent = `Игра не загрузилась: ${error}. Обновите страницу или попробуйте другой браузер.`;
+      });
+    </script>
+  </body>
+</html>

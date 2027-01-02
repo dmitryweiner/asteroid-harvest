@@ -22,8 +22,17 @@ pub struct Outcome {
 }
 
 /// Кто играет: называет себя и раз в шесть часов отдаёт команды.
-pub fn play(seed: u64, days: i64, mut act: impl FnMut(&mut World, &View)) -> Outcome {
-    let mut world = World::new(seed);
+pub fn play(seed: u64, days: i64, act: impl FnMut(&mut World, &View)) -> Outcome {
+    play_in(World::new(seed), days, act, |_| {})
+}
+
+/// То же в готовом мире. Каждую новость ещё и слышит `hear`.
+pub fn play_in(
+    mut world: World,
+    days: i64,
+    mut act: impl FnMut(&mut World, &View),
+    mut hear: impl FnMut(&Event),
+) -> Outcome {
     let mut outcome =
         Outcome { alive: true, killed: false, raids: 0, days, earned: 0, trips: 0, breakdowns: 0 };
     while world.time() < days * DAY {
@@ -39,6 +48,7 @@ pub fn play(seed: u64, days: i64, mut act: impl FnMut(&mut World, &View)) -> Out
             world.tick();
         }
         for event in world.take_events() {
+            hear(&event);
             match event.news {
                 News::Sold { .. } => outcome.trips += 1,
                 News::Broken { .. } => outcome.breakdowns += 1,
@@ -196,7 +206,7 @@ impl Sensible {
         if ship.report.task.is_some() {
             return;
         }
-        let order = |order| Command::Order { ship: ship.id, order, repeat: false };
+        let order = |order| Command::Order { ship: ship.id, order, repeat: false, drive: None };
         let home = Order::Fly { to: Destination::Home };
         if !ship.home {
             if *place == Place::Ceres {

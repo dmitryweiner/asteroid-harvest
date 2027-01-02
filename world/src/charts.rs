@@ -152,6 +152,14 @@ impl World {
         }
     }
 
+    /// Старатель узнаёт о камне всё, как будто побывал там.
+    pub(crate) fn reveal(&mut self, owner: ProspectorId, rock: RockId) {
+        if let Some(rock) = self.rock(rock) {
+            let chart = self.exact_chart(rock);
+            self.write_chart(owner, chart);
+        }
+    }
+
     fn write_chart(&mut self, owner: ProspectorId, chart: Chart) {
         let charts = &mut self.prospectors[owner.0 as usize].charts;
         match charts.iter_mut().find(|other| other.rock == chart.rock) {

@@ -2,11 +2,14 @@
 
 use serde::{Deserialize, Serialize};
 use world::{
-    DAY, Drive, Failure, HOUR, Mass, News, Node, Purchase, Refusal, RockKind, ShipId, Stock, Threat, Time,
-    View, ballast_to_throw,
+    CityNews, DAY, Drive, Failure, HOUR, Mass, News, Node, Purchase, Refusal, RockKind, ShipId, Stock,
+    Threat, Time, View, ballast_to_throw,
 };
 
+use crate::city;
 use crate::format::*;
+use crate::menu::picked;
+use crate::neighbours;
 use crate::planets;
 use crate::settings::Settings;
 
@@ -25,6 +28,9 @@ pub struct Entry {
     pub source: String,
     pub text: String,
     pub tone: Tone,
+    /// Добрая новость Цереры, её можно скрыть.
+    #[serde(default)]
+    pub city: bool,
 }
 
 /// Столько записей помнит журнал.
@@ -41,19 +47,29 @@ impl Journal {
 
     /// То, что игрок не отключил в настройках. Скрытое остаётся в журнале и вернётся, если включить обратно.
     pub fn visible(&self, settings: &Settings) -> Vec<&Entry> {
-        self.0.iter().filter(|entry| !hidden(settings, &entry.source, &entry.text)).collect()
+        self.0
+            .iter()
+            .filter(|entry| {
+                !hidden(settings, &entry.source, &entry.text) && (settings.good_news || !entry.city)
+            })
+            .collect()
     }
 
     pub fn write(&mut self, time: Time, source: &str, text: impl Into<String>, tone: Tone) {
         if self.0.len() >= MEMORY {
             self.0.drain(..MEMORY / 10);
         }
-        self.0.push(Entry { time, source: source.into(), text: text.into(), tone });
+        self.0.push(Entry { time, source: source.into(), text: text.into(), tone, city: false });
     }
 
     pub fn news(&mut self, view: &View, time: Time, news: &News) {
         let (source, text, tone) = phrase(view, time, news);
         self.write(time, &source, text, tone);
+        // Акция – это дело, её видно всегда.
+        let business = |one: &CityNews| matches!(one, CityNews::Promo(_) | CityNews::PromoOver { .. });
+        if let (News::City(one), Some(entry)) = (news, self.0.last_mut()) {
+            entry.city = !business(one);
+        }
     }
 
     pub fn greet(&mut self) {
@@ -279,6 +295,7 @@ pub fn failure(why: Failure) -> String {
         Failure::TooSlowToFlee => "От пиратов на ионной тяге не уйти. За час сдвинемся на полкилометра",
         Failure::BrokenDrill => "Бур не работает, копать нечем",
         Failure::ShipNotFound => "Выручать некого: здесь никого нет",
+        Failure::NeighbourGone => "Прилетел к соседу, а соседа нет. Груз при мне",
         Failure::RockNotFound => "Астероида нет ни здесь, ни рядом. Данные устарели",
     };
     text.into()
@@ -301,8 +318,15 @@ pub fn refusal(why: Refusal) -> &'static str {
         Refusal::NoPart => "Нужной запчасти рядом нет",
         Refusal::NotTogether => "Корабль слишком далеко",
         Refusal::NotOnCeres => "Для этого надо быть на Церере",
+        Refusal::WrongFuel => "Вместе ставят только ионный и термоядерный: оба на воде",
+        Refusal::NoWayBack => "Поздно: топлива на возврат уже не хватит",
+        Refusal::NoRoom => "Не помещается, трюм полон",
         Refusal::Nothing => "Брать нечего",
         Refusal::AlreadyCalled => "Сосед уже летит, быстрее не сможет",
+        Refusal::NoAnswer => "Сосед не отвечает",
+        Refusal::NoTrust => "Сосед не даст: сначала верните долг или выручите его",
+        Refusal::NeighbourPoor => "Соседу самому мало, столько не даст",
+        Refusal::NeighbourBusy => "Соседу не на чем везти: комбайн в рейсе или без горючего",
         Refusal::NoTarget => "Стрелять не в кого",
         Refusal::OutOfRange => "Отсюда не достать",
         Refusal::NotReady => "Оружие ещё не готово",
@@ -334,7 +358,7 @@ fn found(kind: RockKind) -> &'static str {
     }
 }
 
-fn phrase(view: &View, time: Time, news: &News) -> (String, String, Tone) {
+pub fn phrase(view: &View, time: Time, news: &News) -> (String, String, Tone) {
     // Корабль, который прислал новость, в ту же секунду могли и угнать.
     let from = |id: ShipId| view.ship(id).map_or("Комбайн", |one| ship(one)).to_string();
     let drive = |id: ShipId| view.ship(id).map_or(Drive::Methane, |one| one.drive);
@@ -469,6 +493,26 @@ fn phrase(view: &View, time: Time, news: &News) -> (String, String, Tone) {
             let text = format!("{name}: двигатель теперь {}, {}{back}{joke}", engine(*drive), money(*paid));
             (ceres(), text, Good)
         }
+        News::EngineAdded { ship, drive, paid } => {
+            let name = from(*ship);
+            let text = format!("{name}: поставили второй двигатель, {}, {}", engine(*drive), money(*paid));
+            (ceres(), text, Good)
+        }
+        News::Upgraded { ship, what, paid } => {
+            let text = format!("{}: поставили {}, {}", from(*ship), upgrade(*what), money(*paid));
+            (ceres(), text, Good)
+        }
+        News::Transferred { from: giver, to, cargo } => {
+            let text = match is_module(*to) {
+                true => format!("Отдал на склад {}", picked(cargo)),
+                false => format!("Перегрузил {}: {}", to_whom(view, *to), picked(cargo)),
+            };
+            (from(*giver), text, Calm)
+        }
+        News::TurnedBack { ship, to, arrive } => {
+            let to = toward(view, *to, is_module(*ship));
+            (from(*ship), format!("Поворачиваю обратно {to}, буду через {}", duration(arrive - time)), Calm)
+        }
         News::Introduced { ship } => {
             let name = from(*ship);
             (name.clone(), format!("Здравствуйте. Я {name}, исправен, вежлив и ещё никого тут не знаю"), Good)
@@ -601,9 +645,29 @@ fn phrase(view: &View, time: Time, news: &News) -> (String, String, Tone) {
             (from(*ship), format!("Меня ограбили. Унесли {}. Цел", list_of(cargo)), Bad)
         }
         News::Stolen { name } => (name.clone(), "Меня угоняют. Было приятно с вами рабо".into(), Deadly),
+        News::City(one) => {
+            let (text, tone) = city::phrase(one, time);
+            (ceres(), text, tone)
+        }
+        News::Neighbour { who, what } => {
+            let persona = view.neighbour(*who).map_or(0, |one| one.persona);
+            neighbours::phrase(persona, what, time)
+        }
+        News::AidGiven { ship, to, aid, mass } => {
+            let name = view.neighbour(*to).map_or("Сосед", |one| neighbours::persona(one.persona).name);
+            (
+                from(*ship),
+                format!("Отдал: {}. Получает {name}. Лечу домой", neighbours::aid(*aid, *mass)),
+                Good,
+            )
+        }
         News::Surveyed { found: 0 } => (telescope(), "Обзор закончен, ничего нового".into(), Calm),
         News::Surveyed { found } => (telescope(), format!("Обзор закончен, новых камней: {found}"), Good),
     }
+}
+
+fn to_whom(view: &View, id: ShipId) -> String {
+    view.ship(id).map_or("кому-то".into(), |one| format!("на {}", ship(one)))
 }
 
 fn list_of(cargo: &Stock) -> String {
@@ -659,13 +723,28 @@ mod tests {
         }
         journal.write(0, "Церера", "Приняли 5 т железа, вам 12 500 кр", Tone::Good);
         let count = |settings| journal.visible(&settings).len();
-        let all = Settings::default();
         let from = |name| JOKES.iter().filter(|(source, _)| *source == name).count();
+        assert_eq!(count(Settings::default()), JOKES.len() + 1 - from("Эфир") - from("Церера"));
+        let all = Settings { ether: true, ceres: true, ..Settings::default() };
         assert_eq!(count(all), JOKES.len() + 1);
         assert_eq!(count(Settings { ether: false, ..all }), JOKES.len() + 1 - from("Эфир"));
         let quiet = Settings { ceres: false, ..all };
         assert_eq!(count(quiet), JOKES.len() + 1 - from("Церера"));
         assert!(journal.visible(&quiet).last().unwrap().text.contains("Приняли"));
+    }
+
+    #[test]
+    fn good_news_has_its_own_switch_but_a_promo_is_business() {
+        let mut journal = Journal::default();
+        let game = crate::game::Game::new(812);
+        let promo = world::Promo { good: world::Good::Iron, percent: 30, until: DAY };
+        for news in [CityNews::Built { number: 0 }, CityNews::Promo(promo)] {
+            journal.news(&game.view(), 0, &News::City(news));
+        }
+        assert_eq!(journal.visible(&Settings::default()).len(), 2);
+        let quiet = Settings { good_news: false, ..Settings::default() };
+        let left = journal.visible(&quiet);
+        assert!(left.len() == 1 && left[0].text.starts_with("Акция"), "{left:?}");
     }
 
     #[test]

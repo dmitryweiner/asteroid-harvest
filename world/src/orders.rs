@@ -7,6 +7,7 @@ use crate::base::breath_days;
 use crate::ceres::{Warehouse, cost_of, fuel_cents};
 use crate::flight::{Drive, Flight, Leg, burn_to_arrive_with, flight, intercept};
 use crate::goods::{Good, Node, Stock};
+use crate::neighbours::Aid;
 use crate::news::{Failure, News};
 use crate::rocks::RockId;
 use crate::ships::{Location, Place, ShipId, ShipKind};
@@ -22,6 +23,8 @@ pub enum Destination {
     /// Туда, где корабль в последний раз выходил на связь.
     Ship(ShipId),
     Point(Point),
+    /// Туда, где модуль другого старателя.
+    Prospector(ProspectorId),
 }
 
 /// Куда везти добычу.
@@ -66,6 +69,12 @@ pub enum Order {
         part: Option<Node>,
         fuel: Mass,
     },
+    /// Отвезти соседу со своего склада: в долг или в счёт долга.
+    Deliver {
+        to: ProspectorId,
+        aid: Aid,
+        mass: Mass,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -77,6 +86,8 @@ enum Step {
     Unload,
     TakePart(Option<Node>),
     Help { ship: ShipId, part: Option<Node>, fuel: Mass },
+    TakeAid { aid: Aid, mass: Mass },
+    HandOver { to: ProspectorId, aid: Aid, mass: Mass },
 }
 
 impl Order {
@@ -119,6 +130,13 @@ impl Order {
                 Some(Step::Help { ship, part, fuel }),
                 Some(Step::Go(Destination::Home)),
             ],
+            Order::Deliver { to, aid, mass } => [
+                Some(Step::Go(Destination::Home)),
+                Some(Step::TakeAid { aid, mass }),
+                Some(Step::Go(Destination::Prospector(to))),
+                Some(Step::HandOver { to, aid, mass }),
+                Some(Step::Go(Destination::Home)),
+            ],
         };
         steps.get(number).copied().flatten()
     }
@@ -128,12 +146,15 @@ impl Order {
 pub struct Task {
     pub order: Order,
     pub repeat: bool,
+    /// На каком из двух двигателей лететь. `None` – на том, который работал последним.
+    #[serde(default)]
+    pub drive: Option<Drive>,
     pub(crate) step: usize,
 }
 
 impl Task {
     pub(crate) fn new(order: Order, repeat: bool) -> Task {
-        Task { order, repeat, step: 0 }
+        Task { order, repeat, drive: None, step: 0 }
     }
 }
 
@@ -300,6 +321,27 @@ impl World {
                     Progress::Failed(Failure::ShipNotFound)
                 }
             }
+            Step::TakeAid { aid, mass } => {
+                if !self.is_home(index) {
+                    return Progress::Failed(Failure::NobodyHome);
+                }
+                let home = self.module_index(self.ships[index].owner);
+                let wanted = mass.min(self.ships[index].room());
+                let taken = aid.take(&mut self.ships[home].hold, wanted);
+                if taken < Mass::kg(1) {
+                    return Progress::Failed(Failure::NothingToLoad);
+                }
+                self.ships[index].hold.add_all(aid.portion(taken));
+                self.report(index, News::Loaded { ship: id });
+                Progress::Finished
+            }
+            Step::HandOver { to, aid, mass } => match self.hand_over_aid(index, to, aid, mass) {
+                Some(mass) => {
+                    self.report(index, News::AidGiven { ship: id, to, aid, mass });
+                    Progress::Finished
+                }
+                None => Progress::Failed(Failure::NeighbourGone),
+            },
         }
     }
 
@@ -376,6 +418,7 @@ impl World {
                 None => Place::Ceres,
             },
             Destination::Point(point) => Place::Void(point),
+            Destination::Prospector(id) => self.ships[self.module_index(id)].bound(),
         }
     }
 
@@ -384,8 +427,19 @@ impl World {
         match place {
             Place::Ceres => Point::CERES,
             Place::Void(point) => point,
-            Place::Rock(id) => self.chart(owner, id).map_or(Point::CERES, |chart| chart.expected(time)),
+            Place::Rock(id) => match self.rock(id).filter(|_| self.is_camp_of_another(owner, place)) {
+                // Сосед сам сообщает, где стоит: каталог тут не нужен.
+                Some(rock) => rock.position(time),
+                None => self.chart(owner, id).map_or(Point::CERES, |chart| chart.expected(time)),
+            },
         }
+    }
+
+    /// Стоит ли там или летит ли туда модуль другого старателя.
+    fn is_camp_of_another(&self, owner: ProspectorId, place: Place) -> bool {
+        self.prospectors
+            .iter()
+            .any(|who| who.id != owner && self.ships[self.module_index(who.id)].bound() == place)
     }
 
     fn go(&mut self, index: usize, to: Destination) -> Progress {
@@ -393,6 +447,9 @@ impl World {
         let place = self.resolve(owner, to);
         if self.ships[index].place() == Some(place) {
             return Progress::Finished;
+        }
+        if let Some(drive) = self.ships[index].task.as_ref().and_then(|task| task.drive) {
+            self.ships[index].use_drive(drive);
         }
         self.test_node(index, Node::Engine);
         if !self.ships[index].works(Node::Engine) {
@@ -413,7 +470,9 @@ impl World {
         // Последний взгляд на камень перед вылетом.
         self.note_rock(index);
         let from = self.ship_position(index);
-        let (to, flight) = self.course(index, self.ships[index].mass(), from, self.time, place);
+        let ship = &self.ships[index];
+        let (origin, drive) = (ship.place(), ship.drive);
+        let (to, flight) = self.course(index, drive, ship.mass(), from, self.time, place);
         if let Err(why) = self.burn(index, flight.burn) {
             return Progress::Failed(why);
         }
@@ -423,7 +482,17 @@ impl World {
         // Вылет из дома старатель видит в иллюминатор, даже если передатчик молчит.
         let seen = self.in_touch(index);
         let arrive = self.time + flight.time;
-        let leg = Leg { from, to, bound: place, depart: self.time, arrive, thrust: flight.thrust };
+        let leg = Leg {
+            from,
+            to,
+            bound: place,
+            depart: self.time,
+            arrive,
+            thrust: flight.thrust,
+            burn: flight.burn,
+            origin,
+            brake: None,
+        };
         self.ships[index].location = Location::Flying(leg);
         if seen {
             self.tell(owner, News::Departed { ship: self.ships[index].id, to: place, arrive });
@@ -433,9 +502,17 @@ impl World {
     }
 
     /// Курс на место, которое само движется: куда целиться и во что это обойдётся с массой `mass`.
-    fn course(&self, index: usize, mass: Mass, from: Point, leave: Time, place: Place) -> (Point, Flight) {
+    fn course(
+        &self,
+        index: usize,
+        drive: Drive,
+        mass: Mass,
+        from: Point,
+        leave: Time,
+        place: Place,
+    ) -> (Point, Flight) {
         let ship = &self.ships[index];
-        let fly = |distance| flight(ship.drive, ship.kind, mass, distance);
+        let fly = |distance| flight(drive, ship.kind, mass, distance);
         let target = |time| self.expected_position(ship.owner, place, time);
         let (to, _) = intercept(from, leave, |distance| fly(distance).time, target);
         (to, fly(from.distance(to)))
@@ -481,8 +558,9 @@ impl World {
         let home = self.resolve(ship.owner, Destination::Home);
         let empty = ship.dry_mass() + ship.parts.mass() + left;
         let from = self.ship_position(index);
-        let need = settle(|water| self.course(index, empty + water, from, self.time, home).1.burn);
-        with_reserve(ship.drive, need) + Mass::kg(10)
+        let drive = ship.thrifty_drive();
+        let need = settle(|water| self.course(index, drive, empty + water, from, self.time, home).1.burn);
+        with_reserve(drive, need) + Mass::kg(10)
     }
 
     /// Может ли комбайн залить в баки воду из собственного трюма.
@@ -519,7 +597,7 @@ impl World {
         let ready = ship.propellant + ship.hold[Good::Water];
         let flies = |thrown: i64| {
             let mass = ship.mass() - Mass::kg(thrown);
-            self.course(index, mass, from, self.time, home).1.burn <= ready
+            self.course(index, ship.thrifty_drive(), mass, from, self.time, home).1.burn <= ready
         };
         let cargo = (ship.hold.total() - ship.hold[Good::Water]).whole_kg();
         if flies(0) || !flies(cargo) {
@@ -552,7 +630,8 @@ impl World {
     /// Берёт, сколько есть, а с `all_or_nothing` – или всё, или ничего. Возвращает, сколько долил.
     pub(crate) fn refuel(&mut self, index: usize, wanted: Mass, all_or_nothing: bool) -> Mass {
         let (owner, drive) = (self.ships[index].owner, self.ships[index].drive);
-        let wanted = wanted.min((HARVESTER_TANK - self.ships[index].propellant).or_zero());
+        let wanted =
+            wanted.min((self.ships[index].upgrades.tank_capacity() - self.ships[index].propellant).or_zero());
         let (mass, paid) = if self.is_home(index) {
             let home = self.module_index(owner);
             let stock = &mut self.ships[home].hold;
@@ -594,6 +673,7 @@ impl World {
     /// `hold` – с каким грузом в трюме считать.
     fn fuel_for(&self, index: usize, task: &Task, hold: &Stock) -> Mass {
         let ship = &self.ships[index];
+        let drive = task.drive.unwrap_or(ship.drive);
         let depot = self.resolve(ship.owner, Destination::Home);
         let is_depot = |place: Place| place == Place::Ceres || place == depot;
         let (mut hops, _) = self.hops(index, task, hold);
@@ -603,9 +683,9 @@ impl World {
             let cargo = last.cargo;
             hops.push(Hop { work: 0, gift: Mass::ZERO, cargo, to: depot });
         }
-        if ship.drive.burns_water() {
+        if drive.burns_water() {
             // Расход зависит от расстояний, а они – от времени в пути. Поэтому прикидываем весь приказ.
-            return settle(|water| self.simulate(index, &hops, water).1);
+            return settle(|water| self.simulate(index, drive, &hops, water).1);
         }
         let need = hops.iter().rev().fold(Mass::ZERO, |left, hop| {
             let left = left + hop.gift;
@@ -624,7 +704,7 @@ impl World {
         let mut hops = Vec::new();
         let mut number = task.step;
         while let Some(step) = task.order.step(number) {
-            let room = (HARVESTER_HOLD - cargo).or_zero();
+            let room = (ship.upgrades.hold_capacity() - cargo).or_zero();
             match step {
                 Step::Go(to) => {
                     let place = self.resolve(ship.owner, to);
@@ -649,6 +729,8 @@ impl World {
                     cargo += mass.min(room);
                 }
                 Step::Unload => cargo = Mass::ZERO,
+                Step::TakeAid { mass, .. } => cargo += mass.min(room),
+                Step::HandOver { mass, .. } => cargo = (cargo - mass).or_zero(),
                 Step::TakePart(part) => cargo += part.map_or(Mass::ZERO, |_| PART_MASS),
                 Step::Help { part, fuel, .. } => {
                     cargo = (cargo - part.map_or(Mass::ZERO, |_| PART_MASS)).or_zero();
@@ -663,7 +745,7 @@ impl World {
     }
 
     /// Мысленно пролетает все перелёты, вылетев с таким запасом в баках. Когда закончит и сколько уйдёт.
-    fn simulate(&self, index: usize, hops: &[Hop], fuel: Mass) -> (Time, Mass) {
+    fn simulate(&self, index: usize, drive: Drive, hops: &[Hop], fuel: Mass) -> (Time, Mass) {
         let ship = &self.ships[index];
         let mut place = Some(ship.bound());
         let (mut at, mut time) = match &ship.location {
@@ -676,7 +758,7 @@ impl World {
             let leave = time + hop.work;
             let from = place.map_or(at, |place| self.expected_position(ship.owner, place, leave));
             let mass = ship.dry_mass() + hop.cargo + (fuel - used).or_zero();
-            let (to, flight) = self.course(index, mass, from, leave, hop.to);
+            let (to, flight) = self.course(index, drive, mass, from, leave, hop.to);
             (at, time) = (to, leave + flight.time);
             used += flight.burn + hop.gift;
             place = Some(hop.to);
@@ -686,32 +768,48 @@ impl World {
 
     /// Прикидывает приказ, ничего не меняя. Без связи с кораблём прикидывать нечего.
     pub fn estimate(&self, owner: ProspectorId, ship: ShipId, order: &Order) -> Option<Estimate> {
+        let drive = self.ships[self.ship_index(ship)?].drive;
+        self.estimate_on(owner, ship, order, drive)
+    }
+
+    /// То же, если лететь на этом двигателе.
+    pub fn estimate_on(
+        &self,
+        owner: ProspectorId,
+        ship: ShipId,
+        order: &Order,
+        drive: Drive,
+    ) -> Option<Estimate> {
         let index = self.ship_index(ship)?;
         if self.ships[index].owner != owner || !self.in_touch(index) {
             return None;
         }
         let ship = &self.ships[index];
-        let task = Task::new(order.clone(), false);
+        let task = Task { drive: Some(drive), ..Task::new(order.clone(), false) };
         let (hops, work) = self.hops(index, &task, &ship.hold);
         let fuel = |hold: &Stock| match ship.kind {
-            ShipKind::Harvester => with_reserve(ship.drive, self.fuel_for(index, &task, hold)),
-            ShipKind::Module => self.simulate(index, &hops, Mass::ZERO).1,
+            ShipKind::Harvester => with_reserve(drive, self.fuel_for(index, &task, hold)),
+            ShipKind::Module => self.simulate(index, drive, &hops, Mass::ZERO).1,
         };
         let (fuel, fuel_if_unloaded) = (fuel(&ship.hold), fuel(&Stock::default()));
         let tanks = if ship.kind == ShipKind::Module { Mass::ZERO } else { fuel.max(ship.propellant) };
-        let (time, _) = self.simulate(index, &hops, tanks);
+        let (time, _) = self.simulate(index, drive, &hops, tanks);
         let from_home = match ship.kind {
             ShipKind::Module => fuel,
             ShipKind::Harvester if self.is_home(index) => (fuel - ship.propellant).or_zero(),
             ShipKind::Harvester => Mass::ZERO,
         };
         let oxygen = self.ships[self.module_index(ship.owner)].hold[Good::Oxygen];
-        let oxygen_burned = if ship.drive.burns_water() {
+        let oxygen_burned = if drive.burns_water() {
             Mass::ZERO
         } else {
             from_home.part(PROPELLANT_PARTS - 1, PROPELLANT_PARTS)
         };
-        let breath_days = breath_days((oxygen - oxygen_burned).or_zero());
+        let given = match order {
+            Order::Deliver { aid, mass, .. } => aid.portion(*mass)[Good::Oxygen],
+            _ => Mass::ZERO,
+        };
+        let breath_days = breath_days((oxygen - oxygen_burned - given).or_zero());
         Some(Estimate { duration: time - self.time + work, fuel, fuel_if_unloaded, from_home, breath_days })
     }
 }
@@ -795,7 +893,7 @@ pub(crate) fn pour_back(drive: Drive, stock: &mut Stock, mass: Mass) {
 }
 
 /// Забирает из запаса то, на чём летает такой двигатель, целиком или не трогает его.
-fn take_fuel(drive: Drive, stock: &mut Stock, mass: Mass) -> bool {
+pub(crate) fn take_fuel(drive: Drive, stock: &mut Stock, mass: Mass) -> bool {
     if !drive.burns_water() {
         return take_propellant(stock, mass);
     }

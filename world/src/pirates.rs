@@ -107,6 +107,12 @@ impl Danger {
     pub(crate) fn for_newcomer() -> Danger {
         Danger { quiet_until: Some(RAID_QUIET), ..Danger::default() }
     }
+
+    /// Поселился сейчас, и какое-то время его не трогают.
+    pub(crate) fn quiet_since(now: Time) -> Danger {
+        Danger { quiet_until: Some(now + RAID_QUIET), ..Danger::default() }
+    }
+
     /// О покупке термоядерного двигателя говорит весь Пояс.
     pub(crate) fn hear_of_fusion(&mut self) {
         self.fame += FUSION_FAME;

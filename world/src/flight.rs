@@ -35,6 +35,22 @@ pub struct Leg {
     /// Сколько длится разгон. Торможение длится столько же.
     #[serde(default = "methane_thrust")]
     pub thrust: Time,
+    /// Сколько топлива списали при вылете. В старых сохранениях не записано.
+    #[serde(default)]
+    pub burn: Mass,
+    /// Откуда вылетел: туда можно вернуться. `None` – он уже возвращается.
+    #[serde(default)]
+    pub origin: Option<Place>,
+    /// Корабль повернул назад и до вылета обратно ещё тормозит.
+    #[serde(default)]
+    pub brake: Option<Brake>,
+}
+
+/// Торможение перед возвратом: кончается в начале обратного пути.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Brake {
+    pub from: Point,
+    pub since: Time,
 }
 
 /// Разгон до крейсерской скорости. В старых сохранениях все летают только на метане.
@@ -45,6 +61,13 @@ fn methane_thrust() -> Time {
 impl Leg {
     /// Где корабль сейчас: разгон, прямая, торможение.
     pub fn position(&self, now: Time) -> Point {
+        if let Some(brake) = self.brake.as_ref().filter(|_| now < self.depart) {
+            // Осталось до остановки – как квадрат оставшегося времени.
+            let whole = (self.depart - brake.since).max(1) as i128;
+            let left = (self.depart - now).clamp(0, self.depart - brake.since) as i128;
+            let along = |a: i64, b: i64| b + ((a - b) as i128 * left * left / (whole * whole)) as i64;
+            return Point::new(along(brake.from.x, self.from.x), along(brake.from.y, self.from.y));
+        }
         let whole = (self.arrive - self.depart).max(1);
         let thrust = self.thrust.clamp(1, (whole / 2).max(1));
         let passed = now.clamp(self.depart, self.arrive) - self.depart;
@@ -247,10 +270,13 @@ mod tests {
             depart: 0,
             arrive: 1000,
             thrust: 500,
+            burn: Mass::ZERO,
+            origin: None,
+            brake: None,
         };
         let km = |now| leg.position(now).x / 1000;
         assert_eq!([0, 250, 500, 750, 1000].map(km), [0, 125, 500, 875, 1000]);
-        let coasting = Leg { thrust: 100, ..leg };
+        let coasting = Leg { thrust: 100, ..leg.clone() };
         assert_eq!([100, 500, 900].map(|now| coasting.position(now).x), [55_555, 500_000, 944_444]);
     }
 }

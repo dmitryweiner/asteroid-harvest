@@ -2,7 +2,7 @@
 
 use world::{
     DAY, Drive, Good, HOUR, Location, MINUTE, Mass, Node, Place, RockId, RockKind, ShipKind, ShipView, Time,
-    View,
+    Upgrade, View,
 };
 
 /// `1234567` → `1 234 567`.
@@ -140,6 +140,14 @@ pub fn engine(drive: Drive) -> &'static str {
         Drive::Methane => "метановый",
         Drive::Ion => "ионный",
         Drive::Fusion => "термоядерный",
+    }
+}
+
+/// Чем дополнили комбайн.
+pub fn upgrade(what: Upgrade) -> &'static str {
+    match what {
+        Upgrade::Hold => "дополнительный трюм",
+        Upgrade::Tank => "дополнительные баки",
     }
 }
 

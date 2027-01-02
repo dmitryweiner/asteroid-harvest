@@ -7,10 +7,11 @@ use crate::ceres::{Purchase, Warehouse};
 use crate::charts::Look;
 use crate::flight::Drive;
 use crate::goods::{Good, Node, Stock};
+use crate::neighbours::Aid;
 use crate::news::News;
 use crate::orders::{BALLAST, Destination, Order, Task, pour_back};
 use crate::pirates::{Defence, Guard};
-use crate::ships::{Place, ShipId, ShipKind};
+use crate::ships::{Place, ShipId, ShipKind, Upgrade};
 use crate::units::Mass;
 use crate::world::{ProspectorId, World};
 
@@ -21,6 +22,8 @@ pub enum Command {
         ship: ShipId,
         order: Order,
         repeat: bool,
+        /// На каком из двух двигателей лететь. `None` – на том, который работал последним.
+        drive: Option<Drive>,
     },
     Cancel {
         ship: ShipId,
@@ -31,6 +34,32 @@ pub enum Command {
         ship: ShipId,
         drive: Drive,
     },
+    /// Поставить второй двигатель к первому, тоже на Церере.
+    AddEngine {
+        ship: ShipId,
+        drive: Drive,
+    },
+    /// Поставить комбайну дополнительный трюм или баки, тоже на Церере.
+    Upgrade {
+        ship: ShipId,
+        what: Upgrade,
+    },
+    /// Повернуть назад, туда, откуда корабль вылетел.
+    TurnBack {
+        ship: ShipId,
+    },
+    /// Перегрузить на другой свой корабль, который стоит рядом.
+    Transfer {
+        from: ShipId,
+        to: ShipId,
+        good: Good,
+        mass: Mass,
+    },
+    TransferPart {
+        from: ShipId,
+        to: ShipId,
+        node: Node,
+    },
     /// Подать сигнал бедствия.
     CallForHelp,
     SetProcessor(Processor),
@@ -39,6 +68,16 @@ pub enum Command {
     CastSlugs,
     /// Дежурный приказ противометеоритной системе.
     Guard(Guard),
+    /// Попросить у соседа в долг. Он ответит сразу, а привезёт через неделю.
+    Borrow {
+        from: ProspectorId,
+        aid: Aid,
+        mass: Mass,
+    },
+    /// Отказать соседу, который просит.
+    Decline {
+        who: ProspectorId,
+    },
     /// Приказ в бою.
     Defend(Defence),
     /// Навести телескоп. Прежнее наблюдение прерывается.
@@ -118,12 +157,26 @@ pub enum Refusal {
     /// Корабли стоят в разных местах.
     NotTogether,
     NotOnCeres,
+    /// Двигатели на разном топливе вместе не ставят.
+    WrongFuel,
+    /// Поворачивать поздно: не хватит топлива или половина пути уже позади.
+    NoWayBack,
+    /// Не помещается.
+    NoRoom,
     /// Нечего брать.
     Nothing,
     /// Сосед уже летит.
     AlreadyCalled,
     /// Звать на помощь рано: кислорода хватает и никто не застрял.
     NotInTrouble,
+    /// Сосед не отвечает.
+    NoAnswer,
+    /// Сосед больше не верит: сначала верните долг или помогите ему.
+    NoTrust,
+    /// Соседу самому мало.
+    NeighbourPoor,
+    /// Комбайн соседа занят или сломан.
+    NeighbourBusy,
     /// Стрелять не в кого.
     NoTarget,
     /// Из этого оружия пока не достать.
@@ -143,7 +196,7 @@ impl World {
         }
         let home = self.module_index(owner);
         match command {
-            Command::Order { ship, order, repeat } => {
+            Command::Order { ship, order, repeat, drive } => {
                 let index = self.own_ship(owner, ship)?;
                 let flies_only = matches!(order, Order::Fly { .. });
                 if self.ships[index].kind == ShipKind::Module && !flies_only {
@@ -152,7 +205,8 @@ impl World {
                 if let Order::Mine { rock, .. } | Order::Fly { to: Destination::Rock(rock) } = order {
                     self.chart(owner, rock).ok_or(Refusal::UnknownRock)?;
                 }
-                self.radio(index, Some(Task::new(order, repeat)))
+                let drive = drive.filter(|drive| self.ships[index].has_drive(*drive));
+                self.radio(index, Some(Task { drive, ..Task::new(order, repeat) }))
             }
             Command::Cancel { ship } => {
                 let index = self.own_ship(owner, ship)?;
@@ -162,6 +216,26 @@ impl World {
             Command::Refit { ship, drive } => {
                 let index = self.own_ship(owner, ship)?;
                 self.refit(index, drive)
+            }
+            Command::AddEngine { ship, drive } => {
+                let index = self.own_ship(owner, ship)?;
+                self.add_engine(index, drive)
+            }
+            Command::Upgrade { ship, what } => {
+                let index = self.own_ship(owner, ship)?;
+                self.upgrade(index, what)
+            }
+            Command::TurnBack { ship } => {
+                let index = self.own_ship(owner, ship)?;
+                self.turn_ship(index)
+            }
+            Command::Transfer { from, to, good, mass } => {
+                let (from, to) = (self.own_ship(owner, from)?, self.own_ship(owner, to)?);
+                self.transfer(from, to, good, mass)
+            }
+            Command::TransferPart { from, to, node } => {
+                let (from, to) = (self.own_ship(owner, from)?, self.own_ship(owner, to)?);
+                self.transfer_part(from, to, node)
             }
             Command::CallForHelp => self.call_for_help(owner),
             Command::SetProcessor(mode) => {
@@ -174,6 +248,8 @@ impl World {
                 self.ships[home].base.as_mut().expect("у модуля есть хозяйство").guard = guard;
                 Ok(())
             }
+            Command::Borrow { from, aid, mass } => self.borrow_from(owner, from, aid, mass),
+            Command::Decline { who } => self.decline(who),
             Command::Defend(what) => self.defend(owner, what),
             Command::Observe(look) => self.point_telescope(owner, look),
             Command::Repair { ship, node } => {

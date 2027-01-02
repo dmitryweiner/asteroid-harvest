@@ -191,3 +191,45 @@ fn fuel_goes_back_to_the_store_without_loss() {
         assert_eq!(world.execute(ME, drain(Mass::tons(1))), Err(Refusal::NotTogether));
     }
 }
+
+#[test]
+fn living_city_pays_more_during_a_promo_and_counts_the_deliveries() {
+    let mut world = world();
+    world.enliven();
+    world.ships[MODULE].hold[Good::Oxygen] = Mass::tons(40);
+    let events = run_until(&mut world, 41, |news| matches!(news, News::City(CityNews::Promo(_))));
+    let Some(News::City(CityNews::Promo(promo))) = events.last().map(|event| event.news.clone()) else {
+        panic!()
+    };
+    assert_eq!(world.view(ME).promo, Some(promo));
+    world.ships[YOLO].location = Location::At(Place::Ceres);
+    world.ships[YOLO].hold[promo.good] = Mass::tons(10);
+    let before = world.prospectors[0].money;
+    world.sell(YOLO, promo.good, Mass::tons(10));
+    let usual = price(promo.good).sell * 100;
+    assert_eq!(world.prospectors[0].money - before, usual * (100 + promo.percent) / 100);
+
+    let events = run_until(&mut world, 31, |news| matches!(news, News::City(CityNews::Delivered { .. })));
+    let Some(News::City(CityNews::Delivered { all, yours })) = events.last().map(|event| event.news.clone())
+    else {
+        panic!()
+    };
+    assert_eq!(yours[promo.good], Mass::tons(10));
+    assert!(all[Good::Iron] > Mass::tons(3000) && all[promo.good] >= yours[promo.good]);
+}
+
+#[test]
+fn old_world_comes_to_life_once() {
+    let mut world = world();
+    let mut json = serde_json::to_value(&world).unwrap();
+    json.as_object_mut().unwrap().remove("city").unwrap();
+    json["prospectors"][0].as_object_mut().unwrap().remove("delivered").unwrap();
+    let mut old: World = serde_json::from_value(json).unwrap();
+    for world in [&mut world, &mut old] {
+        world.enliven();
+    }
+    assert_eq!(world, old);
+    let again = world.clone();
+    world.enliven();
+    assert_eq!(world, again);
+}

@@ -4,12 +4,14 @@ use crate::balance::{CRUISE_SPEED, RADAR_RANGE};
 use crate::base::{Base, breath_days};
 use crate::ceres::Warehouse;
 use crate::charts::Chart;
+use crate::city::{Promo, sell_cents};
 use crate::flight::Drive;
 use crate::goods::Good;
+use crate::neighbours::NeighbourView;
 use crate::pirates::RaidView;
 use crate::reports::Report;
 use crate::rocks::RockId;
-use crate::ships::{Location, Place, ShipId, ShipKind};
+use crate::ships::{Location, Place, ShipId, ShipKind, Spare, Upgrades};
 use crate::units::{Mass, Point, Time};
 use crate::world::{ProspectorId, World};
 
@@ -30,10 +32,13 @@ pub struct View {
     /// На сколько суток хватит кислорода.
     pub breath_days: i64,
     pub warehouse: Warehouse,
+    /// На что Церера подняла цену.
+    pub promo: Option<Promo>,
     pub base: Base,
     pub rocks: Vec<RockView>,
     /// Первым идёт модуль.
     pub ships: Vec<ShipView>,
+    pub neighbours: Vec<NeighbourView>,
     /// Всё, что сейчас видит радар модуля, ближние первыми.
     pub radar: Vec<Echo>,
 }
@@ -51,6 +56,8 @@ pub enum EchoKind {
     Ship(ShipId),
     /// Сосед, который летит на сигнал бедствия.
     Neighbour,
+    /// Корабль другого старателя.
+    Guest(ProspectorId),
     /// Корабль без позывных.
     Stranger,
 }
@@ -69,6 +76,9 @@ pub struct ShipView {
     pub kind: ShipKind,
     pub name: String,
     pub drive: Drive,
+    /// Второй двигатель, если он есть.
+    pub spare: Option<Spare>,
+    pub upgrades: Upgrades,
     pub in_touch: bool,
     /// Стоит рядом с модулем.
     pub home: bool,
@@ -88,6 +98,15 @@ impl View {
 
     pub fn ship(&self, id: ShipId) -> Option<&ShipView> {
         self.ships.iter().find(|ship| ship.id == id)
+    }
+
+    /// Почём Церера берёт килограмм, в сотых долях кредита.
+    pub fn sell_cents(&self, good: Good) -> i64 {
+        sell_cents(self.promo, good)
+    }
+
+    pub fn neighbour(&self, id: ProspectorId) -> Option<&NeighbourView> {
+        self.neighbours.iter().find(|one| one.id == id)
     }
 
     pub fn rock(&self, id: RockId) -> Option<&RockView> {
@@ -127,6 +146,8 @@ impl World {
                 kind: ship.kind,
                 name: ship.name.clone(),
                 drive: ship.drive,
+                spare: ship.spare.clone(),
+                upgrades: ship.upgrades,
                 in_touch: self.in_touch(index),
                 home: self.is_home(index),
                 excess: self.excess_cargo(index).filter(|_| self.in_touch(index)),
@@ -148,9 +169,11 @@ impl World {
             radio: self.has_radio(owner),
             breath_days: breath_days(home.hold[Good::Oxygen]),
             warehouse: who.warehouse.clone(),
+            promo: self.promo().filter(|_| self.has_radio(owner)),
             base: home.base.clone().expect("у модуля есть хозяйство"),
             rocks,
             ships,
+            neighbours: self.neighbour_views(owner),
             radar: self.radar(owner),
         }
     }
@@ -162,9 +185,12 @@ impl World {
         }
         let here = self.ship_position(home);
         let rocks = self.rocks.iter().map(|rock| (EchoKind::Rock(rock.id), rock.position(self.time)));
-        let ships = (0..self.ships.len())
-            .filter(|index| *index != home)
-            .map(|index| (EchoKind::Ship(self.ships[index].id), self.ship_position(index)));
+        let ships = (0..self.ships.len()).filter(|index| *index != home).map(|index| {
+            let ship = &self.ships[index];
+            let what =
+                if ship.owner == owner { EchoKind::Ship(ship.id) } else { EchoKind::Guest(ship.owner) };
+            (what, self.ship_position(index))
+        });
         // Сосед летит со стороны Цереры с обычной скоростью.
         let neighbour = self.prospectors[owner.0 as usize].help_at.map(|arrive| {
             let away = (arrive - self.time).max(0) * CRUISE_SPEED;

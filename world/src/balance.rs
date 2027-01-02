@@ -3,7 +3,7 @@
 use crate::flight::Drive;
 use crate::goods::{Good, Node};
 use crate::rocks::RockKind;
-use crate::ships::ShipKind;
+use crate::ships::{ShipKind, Upgrade};
 use crate::units::{DAY, HOUR, MINUTE, Mass, Time};
 
 // --- Место действия ---
@@ -90,6 +90,40 @@ pub const fn engine_mass(drive: Drive) -> Mass {
     }
 }
 
+/// Скорость истечения, м/с. Из неё и из тяги получается расход в `thruster`.
+pub const fn exhaust(drive: Drive) -> i64 {
+    match drive {
+        Drive::Methane => 3_700,
+        Drive::Ion => 30_000,
+        Drive::Fusion => 50_000,
+    }
+}
+
+/// Крейсерская скорость, м/с. Ионный до неё не разгоняется никогда.
+pub const fn cruise_speed(drive: Drive) -> i64 {
+    match drive {
+        Drive::Methane => CRUISE_SPEED,
+        Drive::Ion | Drive::Fusion => 5_000,
+    }
+}
+
+/// Дополнительный трюм и дополнительные баки: сколько входит, сколько весят сами и почём.
+pub const EXTRA_HOLD: Mass = Mass::tons(10);
+pub const EXTRA_HOLD_MASS: Mass = Mass::tons(1);
+pub const EXTRA_TANK: Mass = Mass::tons(25);
+pub const EXTRA_TANK_MASS: Mass = Mass::kg(1250);
+pub const fn upgrade_price(what: Upgrade) -> i64 {
+    match what {
+        Upgrade::Hold => 40_000,
+        Upgrade::Tank => 25_000,
+    }
+}
+
+/// Возвращаться медленнее, чем на такой доле обычной скорости, корабль не станет: одна `n`-я.
+pub const SLOWEST_RETURN: i64 = 4;
+/// Сколько суток дыхания модуль не тратит на возврат.
+pub const RETURN_BREATH_DAYS: i64 = 30;
+
 /// Запас воды сверх расчёта, %: за месяцы пути и дом, и цель успевают уйти дальше, чем ждали.
 pub const WATER_RESERVE: i64 = 10;
 
@@ -145,6 +179,23 @@ pub const fn price(good: Good) -> Price {
         Good::Water => Price { sell: 5, buy: Some(20) },
     }
 }
+
+// Город. Родившихся считает случай, добычу чужих старателей – тоже, в среднем по полтонны железа в сутки на каждого
+// из трёхсот.
+pub const CITY_POPULATION: (i64, i64) = (38_000, 44_000);
+/// Рождений в год на тысячу жителей, как на Земле в 2020-х.
+pub const BIRTHS_PER_THOUSAND: i64 = 16;
+pub const OTHERS_IRON_TONS: (i64, i64) = (100, 200);
+/// Столько железа уходит на одну постройку.
+pub const BUILDING_IRON: Mass = Mass::tons(3000);
+
+/// На что бывают акции. Кислород и воду город не ищет: у него свой лёд.
+pub const PROMO_GOODS: [Good; 4] = [Good::Iron, Good::Nickel, Good::Hydrocarbons, Good::Methane];
+pub const PROMO_PERCENT: (i64, i64) = (20, 60);
+/// Сколько суток длится акция: за это время надо успеть слетать.
+pub const PROMO_DAYS: (i64, i64) = (30, 60);
+pub const PROMO_GAP: (Time, Time) = (40 * DAY, 90 * DAY);
+pub const FIRST_PROMO: (Time, Time) = (15 * DAY, 40 * DAY);
 
 pub const PART_PRICE: i64 = 6_000;
 pub const HARVESTER_PRICE: i64 = 150_000;
@@ -242,6 +293,34 @@ pub const SOS_HOME_PROPELLANT: Mass = Mass::tons(10);
 pub const SOS_HOME_WATER: Mass = Mass::tons(4);
 /// Какую часть выручки Церера удерживает в счёт долга: одну `n`-ю.
 pub const DEBT_SHARE: i64 = 2;
+
+// --- Соседи ---
+
+/// Сколько их (от и до).
+pub const NEIGHBOURS: (i64, i64) = (2, 3);
+/// На каком расстоянии вдоль орбиты селятся и насколько далеко от неё, м. Неделя пути.
+pub const NEIGHBOUR_DISTANCE: (i64, i64) = (350_000_000, 600_000_000);
+pub const NEIGHBOUR_ASIDE: i64 = 80_000_000;
+/// Чем торгует каждый из них, по порядку характеров.
+pub const NEIGHBOUR_GOALS: [Good; 4] = [Good::Hydrocarbons, Good::Nickel, Good::Hydrocarbons, Good::Iron];
+/// Накопления сверх тех, что у новичка: сосед здесь давно.
+pub const NEIGHBOUR_MONEY: i64 = 45_000;
+/// Сколько сосед не отдаст никому.
+pub const KEEP_WATER: Mass = Mass::tons(5);
+pub const KEEP_FUEL: Mass = Mass::tons(5);
+pub const KEEP_BREATH_DAYS: i64 = 60;
+/// Столько ждут возврата спокойно. Потом напоминают и больше не дают.
+pub const DEBT_TIME: Time = 120 * DAY;
+/// Сосед ждёт ответа столько, а снова попросит не раньше, чем через столько.
+pub const ASK_WAIT: Time = 20 * DAY;
+pub const ASK_AGAIN: Time = 60 * DAY;
+/// Обида проходит на одну ступень за это время.
+pub const GRUDGE_TIME: Time = 90 * DAY;
+/// В среднем раз в столько суток у соседа текут баки. Дышать остаётся на столько.
+pub const LEAK_EVERY_DAYS: i64 = 150;
+pub const LEAK_LEAVES_DAYS: i64 = 40;
+/// Сосед смотрит на пульт раз в столько.
+pub const NEIGHBOUR_LOOKS: Time = 6 * HOUR;
 
 // --- Радар ---
 

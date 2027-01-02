@@ -126,7 +126,7 @@ impl World {
             let _ = self.repair(target, node);
         }
         let _ = self.charge(index, target);
-        let room = (HARVESTER_TANK - self.ships[target].propellant).or_zero();
+        let room = (self.ships[target].upgrades.tank_capacity() - self.ships[target].propellant).or_zero();
         // Метан в водяной двигатель не зальёшь, и наоборот.
         let same = self.ships[index].drive.burns_water() == self.ships[target].drive.burns_water();
         let given = if same { fuel.min(room).min(self.ships[index].propellant) } else { Mass::ZERO };
