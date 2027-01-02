@@ -41,7 +41,6 @@ jobs:
           mkdir -p "$RUNNER_TEMP/browser"
           npm install --prefix "$RUNNER_TEMP/browser" --no-save playwright@1
           npx --prefix "$RUNNER_TEMP/browser" playwright install --with-deps chromium-headless-shell
-          touch "$RUNNER_TEMP/browser/package.json"
           PLAYWRIGHT="$RUNNER_TEMP/browser" node scripts/web_check.mjs
       - uses: actions/upload-pages-artifact@v3
         with:
